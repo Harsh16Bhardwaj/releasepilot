@@ -26,7 +26,7 @@ before(async () => {
         BITE_PORT: "3198",
         BITE_DATABASE: join(dir, "site.sqlite"),
         FLAGSMITH_SDK_KEY: "",
-        BITE_DISABLE_FLAGSMITH:'true',
+        BITE_DISABLE_FLAGSMITH: "true",
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -143,6 +143,19 @@ test("foreign-origin event writes are rejected", async () => {
     body: "{}",
   });
   assert.equal(r.status, 403);
+});
+
+test("browser callers cannot assign internal release context", async () => {
+  const response = await fetch(base + "/api/internal/release-context", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: base },
+    body: JSON.stringify({
+      releaseId: randomUUID(),
+      stageId: "spoofed",
+      build: "spoofed",
+    }),
+  });
+  assert.equal(response.status, 403);
 });
 test("real simulated HTTP sessions produce scoped comparison metrics without impersonating Flagsmith", async () => {
   const runId = randomUUID(),

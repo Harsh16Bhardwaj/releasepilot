@@ -4,7 +4,7 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, createReadStream } from "node:fs";
 import { join, resolve, extname, sep } from "node:path";
@@ -16,6 +16,11 @@ import { metrics } from "./metrics.js";
 
 const port = Number(process.env.BITE_PORT || 3100);
 const production = process.argv.includes("--production");
+let releaseContext: {
+  releaseId: string;
+  stageId: string;
+  build: string;
+} | null = null;
 let lastSdkUpdate: number | null = null;
 let sdkRefreshFailed = false;
 const db = new BiteData(
@@ -137,6 +142,43 @@ const server = createServer(async (req, res) => {
   });
   try {
     const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+    if (url.pathname === "/api/internal/release-context") {
+      const expected = process.env.PILOT_CONTROL_SECRET || "";
+      const given = req.headers["x-pilot-control"];
+      if (
+        req.method !== "POST" ||
+        expected.length < 32 ||
+        typeof given !== "string" ||
+        Buffer.byteLength(given) !== Buffer.byteLength(expected) ||
+        !timingSafeEqual(Buffer.from(given), Buffer.from(expected)) ||
+        req.headers.origin ||
+        req.headers["content-type"] !== "application/json"
+      ) {
+        reply(res, 403, { error: "Authenticated internal control required" });
+        return;
+      }
+      const value = await body(req);
+      if (
+        value !== null &&
+        (!production ||
+          build.dirty ||
+          value.build !== build.commit ||
+          typeof value.releaseId !== "string" ||
+          !/^[a-f0-9-]{36}$/.test(value.releaseId) ||
+          typeof value.stageId !== "string" ||
+          !value.stageId.startsWith(value.releaseId + ":") ||
+          !/^\d+$/.test(value.stageId.split(":")[1]) ||
+          Object.keys(value).sort().join(",") !== "build,releaseId,stageId")
+      ) {
+        reply(res, 400, {
+          error: "Invalid release context or unclean deployment",
+        });
+        return;
+      }
+      releaseContext = value;
+      reply(res, 200, { applied: true, context: releaseContext });
+      return;
+    }
     // A downward flag change may end an existing treatment session. Keep its old
     // events immutable and start an original session on the next session request.
     const existing = session(req);
@@ -195,12 +237,18 @@ const server = createServer(async (req, res) => {
         return;
       }
       const env = await sdk.getEnvironment();
+      const environmentFlags = await sdk.getEnvironmentFlags();
+      const menuFlag = environmentFlags.flags.menu_redesign;
       const segment = env.project.segments.find(
         (s) => s.id === Number(config().flagsmith.rolloutSegmentId),
       );
       const rule = segment?.rules[0]?.conditions[0];
       reply(res, 200, {
         flag: "menu_redesign",
+        featureId: menuFlag?.featureId,
+        defaultEnabled: menuFlag?.enabled,
+        environmentId: env.id,
+        projectId: env.project.id,
         source: "flagsmith",
         percentage:
           rule?.operator === "PERCENTAGE_SPLIT" ? Number(rule.value) : null,
@@ -252,6 +300,8 @@ const server = createServer(async (req, res) => {
             version = flags.isFeatureEnabled("menu_redesign")
               ? "redesign"
               : "original";
+            if (process.env.PILOT_CONTROL_SECRET && !releaseContext)
+              version = "original";
             source = "flagsmith";
             flagsHealth = "Connected";
           } catch {
@@ -271,6 +321,12 @@ const server = createServer(async (req, res) => {
                 ? req.headers["x-bite-run"]
                 : undefined,
             simulated: req.headers["x-bite-simulation"] === "true",
+            ...(!mode && releaseContext
+              ? {
+                  releaseId: releaseContext.releaseId,
+                  stageId: releaseContext.stageId,
+                }
+              : {}),
           },
         );
         res.setHeader("Set-Cookie", [

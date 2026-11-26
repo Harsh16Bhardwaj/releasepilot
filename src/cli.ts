@@ -12,6 +12,7 @@ import {
   scope,
 } from "./flagsmith.js";
 import { githubCredential } from "./credentials.js";
+import { startPilot } from "./pilot-service.js";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -88,11 +89,11 @@ if (values.help || !values.repo) {
       store.report("doctor", report);
       print(report);
       if (action === "start") {
-        // Product watcher belongs to Sprint 4; sequential gates deliberately stop here.
-        console.log(
-          "Sprint 1 startup completed. Full watcher is not implemented yet. Read docs/SPRINTS.md; no rollout was started.",
-        );
-        process.exitCode = 2;
+        if (!report.gate.passed)
+          throw new Error(
+            "Live foundation gate is not fresh/passed; run diagnostics and repair the gate before starting Pilot.",
+          );
+        await startPilot(repo, cfg, github, store);
       } else if (checks.some((c) => !c.ok)) process.exitCode = 2;
     } else if (action === "discover") {
       const profile = await github.profile();

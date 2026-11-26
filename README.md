@@ -1,6 +1,6 @@
 # ReleasePilot
 
-A local release agent for Flagsmith, with **Bite**, a working food-ordering website, and **Traffic Lab**, a separate simulated-visitor service and comparison board. Agent foundations, website, traffic/metrics and live Flagsmith Cloud integration are implemented. Percentage targeting, SDK verification, restoration and active-session recovery have been demonstrated. The human-approved autonomous rollout controller remains the next phase.
+A local release agent for Flagsmith, with **Bite**, a working food-ordering website, and **Traffic Lab**, a separate simulated-visitor service and comparison board. The controller and operator surface now have local implementation and safety tests. Real human-approved progression/rollback acceptance is still pending. See `docs/CONTROLLER-EVIDENCE.md` and `docs/IMPLEMENTATION-AGENT-STATUS.md`.
 
 ## Run Bite now
 
@@ -18,7 +18,7 @@ On this Windows installation use `npm.cmd` in place of `npm`.
 
 Menu search, category/vegetarian/rating filters, favourites, item details, cart quantities, delivery calculation, delivery labels and simulated checkout work. The backend calculates prices, saves idempotent orders, deduplicates events and records server-assigned session versions in SQLite. No real payments or restaurant requests occur. The activity icon opens persisted event history.
 
-Normal traffic receives actual Flagsmith assignment when configured; otherwise it safely receives the original. Preview links explicitly bypass assignment for comparison and are separately labelled in storage. Preview data is never proof of a real rollout. Both styles are included for independent review; the demonstration PR and autonomous approval/rollout wiring are still future work.
+Normal traffic receives actual Flagsmith assignment when configured; otherwise it safely receives the original. When Pilot control is configured, treatment also requires the authenticated release context. Preview links bypass assignment for separately labelled comparison and never prove a rollout. Both styles are included for review; the controller wiring exists locally, while the supported demonstration PR and approved live acceptance remain pending.
 
 Production mode: `npm run build`, then `npm run bite:production`. Builds include commit/dirty metadata. Development or dirty builds are not reported as ready for an approved rollout. Runtime data lives under `.runtime/bite/` and is ignored by Git.
 
@@ -43,7 +43,7 @@ npm.cmd run traffic -- --scenario healthy --mode comparison --sessions 120 --rat
 
 Stable seeded identities and decisions repeat across runs; observed network latency is naturally variable. Explicit simulated session endings or 30 seconds of inactivity finalize sessions. Metrics use completed sessions, count cart conversions once per session, distinguish missing/one-cohort/stale data, and freeze closed windows. Errors mean HTTP 5xx; P95 uses measured API request durations. Comparison does not establish real human preference.
 
-`GET /api/metrics?from=<epoch-ms>&to=<epoch-ms>&runId=<id>&includePreview=true` reads a bounded cohort window. Preview inclusion must be explicit; default queries exclude it. Optional `build`, `releaseId` and `stageId` narrow the scope. Release/stage fields are reserved; the pending release engine must assign them before any window can qualify as scoped rollout evidence. Empty data is not zero-percent failures. Frozen historical metrics expose their age instead of pretending to remain fresh.
+`GET /api/metrics?from=<epoch-ms>&to=<epoch-ms>&runId=<id>&includePreview=true` reads a bounded cohort window. Preview inclusion must be explicit; default queries exclude it. Optional `build`, `releaseId` and `stageId` narrow the scope. The authenticated controller assigns release/stage context to new non-preview sessions; browser-supplied context cannot qualify. Empty data is not zero-percent failures. Frozen historical metrics expose their age instead of pretending to remain fresh.
 
 Run history persists in `.runtime/traffic/lab.sqlite`. Only one run can be active. Stop cancels scheduled visits and outstanding requests. A hard-killed run is marked interrupted on the next service start, without automatically resuming it. HTTP-only simulation is implemented; browser automation remains unavailable in Work settings.
 
@@ -63,7 +63,22 @@ npm run gate -- --repo owner/repository
 
 On this Windows installation PowerShell resolves `npm` to a wrapper that strips forwarded option names. Use **`npm.cmd`** in the commands above (for example `npm.cmd run analyze -- --repo owner/repository --pr 123`) to preserve arguments. This is verified locally; no global shell configuration is changed.
 
-`npm run pilot -- --repo owner/repository` starts diagnostics and reports the current gate. In Sprint 1 it exits with an explicit not-yet-implemented watcher message. It does not silently claim to start the full product. No command needs this conversation.
+`npm.cmd run pilot -- --repo owner/repository` runs diagnostics, requires the fresh foundation gate, then starts the local operator service and 15-second watcher. See the self-contained controller setup below. No release receives permission automatically.
+
+## Controller setup and recovery
+
+1. Configure the existing dedicated Free Flagsmith project and menu segment, local GitHub access and ChatGPT Codex login using the setup above. Keep all credentials local. Never point this demo at production.
+2. In `.env`, set `FLAGSMITH_ROLLOUT_SEGMENT_ID`, `BITE_DEPLOYMENT_URL=http://127.0.0.1:3100` and a locally generated `PILOT_CONTROL_SECRET` of at least 32 characters. Both services read the same local `.env`; never use a `VITE_` variable for this secret. The menu segment must start at 0%.
+3. Run `npm.cmd run check`, `npm.cmd test`, commit/review code, and build a clean checked-out merged demo revision with `npm.cmd run build`. Start `npm.cmd run bite:production` and `npm.cmd run traffic:server` in separate terminals. Dirty/development/unmerged/wrong-SHA builds cannot start a rollout.
+4. Run `npm.cmd run gate -- --repo owner/repository` to check current foundation evidence; repair missing/expired proofs rather than editing artifacts. Then run `npm.cmd run pilot -- --repo owner/repository` and open http://127.0.0.1:3300/ in a local browser.
+5. The watcher persists PR revisions, validated analyses and failed jobs. Create proposals only from validated `progressive_rollout` analyses for `menu_redesign`. Edit exposure stages before approval. Read the exact revision/scope and select progression and restoration permissions separately. No checkbox is preselected. PR #1's infrastructure analysis is blocked and cannot create a rollout.
+6. Before exposure, generate >=50 completed Flagsmith original sessions on the clean merged build, within the previous 120 seconds, with no active baseline sessions. Comparison previews cannot qualify. During stages use Flagsmith traffic mode, not comparison mode. Default thresholds are demo policies: >=30 seconds, >=50 complete sessions per available group, 120-second insufficient-volume hold, two consecutive >=15-point cart-rate losses, or >5% treatment request errors after >=50 requests. The 100% comparison uses a frozen pre-release baseline.
+
+The controller database is `.runtime/controller.sqlite`; repo analysis databases remain separate. Environment ownership is global across repository workers. The operator page uses loopback Host checks, same-origin checks, a session cookie and CSRF tokens for mutations. Its event stream reloads persisted state on reconnect. The internal Bite interface authenticates the service secret, rejects browser Origin headers, binds the clean build and assigns release/stage only on new non-preview sessions.
+
+Stop foreground services with Ctrl+C. After a crash, restart the same command with the same local configuration. Active releases enter Held. Review journalled intents, remote state and deployment in the operator page, then use **Review restart reconciliation**. Unresolved remote drift is refused; repair it explicitly without overwriting another actor. A successful review returns to Awaiting approval; the human must record fresh permissions before observation resumes. Never delete the database to erase incidents. Rollback failures remain open. Probe restoration remains the separate `flagsmith:probe --restore` / `flagsmith:verify-app -- --restore` workflow above.
+
+Known limits: the initial operator page exposes structured evidence and sample counts rather than a polished chart suite; browser visual QA, real approved healthy/failing releases, clean-install acceptance and broader repository/deployment support remain unverified. Only exact GitHub merge-commit builds are accepted; squash/rebase cases without matching merge SHA require manual review. Pilot implements the dedicated local demo adapter, not arbitrary production deployment automation.
 
 Use a real public PR with <=40 changed text files and <=320KB UTF-8 context. Local Git Credential Manager authentication is reused automatically; a read-only token is optional. The analysis command reads metadata, diff and complete changed head files plus selected root documents, removing duplicate baseline documents when their changed head file is already included. Missing/binary patches and oversized bundles are rejected. Only analyze repositories you intend to inspect.
 

@@ -7,6 +7,78 @@ export class GitHub {
   ) {
     repository(repo);
   }
+  async pollPRs(etags: Record<string, string> = {}) {
+    const pages: { page: number; etag: string | null; items: any[] | null }[] =
+      [];
+    for (let page = 1; page <= 20; page++) {
+      let response: Response | undefined;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          response = await fetch(
+            `https://api.github.com/repos/${this.repo}/pulls?state=all&per_page=100&sort=updated&direction=desc&page=${page}`,
+            {
+              redirect: "error",
+              signal: AbortSignal.timeout(20_000),
+              headers: {
+                "User-Agent": "ReleasePilot/0.1",
+                Accept: "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                ...(this.token
+                  ? { Authorization: `Bearer ${this.token}` }
+                  : {}),
+                ...(etags[String(page)]
+                  ? { "If-None-Match": etags[String(page)] }
+                  : {}),
+              },
+            },
+          );
+        } catch (e) {
+          if (attempt === 2) throw e;
+          await new Promise((resolve) =>
+            setTimeout(resolve, 500 * (attempt + 1)),
+          );
+          continue;
+        }
+        if (response.status === 304 || response.ok) break;
+        if (
+          response.status === 401 ||
+          (response.status === 403 &&
+            response.headers.get("x-ratelimit-remaining") !== "0")
+        )
+          throw Error("GitHub authentication/permission repair required");
+        if (response.status === 429 || response.status === 403) {
+          const reset =
+            Number(response.headers.get("x-ratelimit-reset")) * 1000;
+          const retry = Number(response.headers.get("retry-after")) * 1000;
+          throw Object.assign(Error("GitHub rate limited"), {
+            retryAt: Math.max(
+              Date.now() + 15_000,
+              Number.isFinite(reset) ? reset : 0,
+              Date.now() + retry,
+            ),
+          });
+        }
+        if (response.status < 500 || attempt === 2)
+          throw Error(`GitHub HTTP ${response.status}`);
+        await new Promise((resolve) =>
+          setTimeout(resolve, 500 * (attempt + 1)),
+        );
+      }
+      if (!response) throw Error("GitHub unavailable");
+      const items =
+        response.status === 304 ? null : ((await response.json()) as any[]);
+      pages.push({ page, etag: response.headers.get("etag"), items });
+      if (items && items.length < 100) break;
+      if (
+        response.status === 304 &&
+        !response.headers.get("link")?.includes('rel="next"')
+      )
+        break;
+    }
+    if (pages.length === 20)
+      throw Error("GitHub pagination bound reached; sync incomplete");
+    return pages;
+  }
   async get(path: string): Promise<any> {
     if (
       path !== `/repos/${this.repo}` &&
@@ -101,7 +173,12 @@ export class GitHub {
     );
     if (changes.length !== pr.changed_files)
       throw new Error("Incomplete PR file list; analysis blocked.");
-    const files: {path:string;status:string;patch:string;head:{path:string;sha:string;content:string}|null}[] = [];
+    const files: {
+      path: string;
+      status: string;
+      patch: string;
+      head: { path: string; sha: string; content: string } | null;
+    }[] = [];
     for (const change of changes) {
       if (!change.patch)
         throw new Error(
