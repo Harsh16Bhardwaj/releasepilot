@@ -24,6 +24,11 @@ The redesign folder is a Git worktree; keep the baseline folder because it owns
 the Git database. The entire `demo-workspaces/` directory is ignored by the parent.
 `DEMO-MANIFEST.json` records the project source revision and purpose inside the
 demo. Tags `demo-baseline-v1` and `demo-redesign-v1` preserve the two milestones.
+An additional `demo-workspaces/backups/bite-v1.bundle` contains both commits,
+branches and tags. Verify it with `git bundle verify <absolute-bundle-path>` from
+the demo repository. To recover elsewhere, use `git clone <absolute-bundle-path>
+<new-empty-folder>`; the redesign branch will be available from the bundle too.
+This is a local backup, not an off-device backup.
 
 ## Preview
 

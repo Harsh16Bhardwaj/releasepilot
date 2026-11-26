@@ -100,10 +100,14 @@ try {
   git(upgrade, 'add', 'apps/bite/src/App.tsx', 'apps/bite/src/style.css', 'apps/bite/src/baseline.css');
   git(upgrade, 'commit', '-m', 'feat(bite): progressively enable polished menu with menu_redesign');
   git(upgrade, 'tag', 'demo-redesign-v1');
+  const backupDir = join(demoRoot, 'backups');
+  mkdirSync(backupDir, { recursive: true });
+  const backup = join(backupDir, 'bite-v1.bundle');
+  git(baseline, 'bundle', 'create', backup, '--all');
   console.log(JSON.stringify({ baseline, upgrade, sourceCommit,
     baselineCommit: git(baseline, 'rev-parse', 'HEAD'),
     upgradeCommit: git(upgrade, 'rev-parse', 'HEAD'),
-    remote: null, credentialsCopied: false }, null, 2));
+    backup, remote: null, credentialsCopied: false }, null, 2));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
