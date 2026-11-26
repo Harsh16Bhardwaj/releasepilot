@@ -1,0 +1,62 @@
+# Bite demo history — separate from ReleasePilot development
+
+ReleasePilot's project checkout is `D:\ps5`. Controller/integration fixes belong
+on its `efficiency/` branches and project PRs. They are never demonstration PRs.
+
+Run from that checkout after committing the project sources:
+
+```powershell
+npm.cmd run demo:prepare
+```
+
+The command refuses to overwrite an existing demo or export a dirty project.
+It exports an explicit allowlist of Bite source/assets/configuration, creates a
+new independent Git repository and makes two actual commits:
+
+| Location | Branch | Purpose |
+| --- | --- | --- |
+| `demo-workspaces/bite` | `main` | Baseline site, ordinary UI, all order functions |
+| `demo-workspaces/bite-redesign` | `efficiency/menu-redesign` | Flag-controlled visual upgrade, ready for a demo PR |
+
+Both folders belong to the **demo repository**, which has a new root commit and
+no project history, remote, credentials, runtime data or node_modules copied in.
+The redesign folder is a Git worktree; keep the baseline folder because it owns
+the Git database. The entire `demo-workspaces/` directory is ignored by the parent.
+`DEMO-MANIFEST.json` records the project source revision and purpose inside the
+demo. Tags `demo-baseline-v1` and `demo-redesign-v1` preserve the two milestones.
+
+## Preview
+
+In the baseline folder run `npm.cmd ci --ignore-scripts`, `npm.cmd run build`,
+then `$env:BITE_PORT='3101'; npm.cmd run bite:production`.
+In the redesign folder run the same commands with `BITE_PORT='3102'`.
+
+- Baseline: http://127.0.0.1:3101/
+- Upgrade preview: http://127.0.0.1:3102/?preview=redesign
+- Upgrade fallback: http://127.0.0.1:3102/?preview=original
+
+Each folder has its own ignored SQLite and build output. Neither receives
+credentials automatically. Without Flagsmith, normal traffic safely serves the
+original. Preview URLs are labelled comparisons, not rollout evidence.
+
+The original is intentionally flatter: square corners, neutral banner, plain
+typography and denser list cards. Text, prices, images, search, cart, checkout,
+event collection and focus styles remain functional. The improvement branch
+enables the existing polished visual path using the server-issued version for
+`menu_redesign`; new CSS specificity limits the old styling to original users.
+
+## Demo PR and future maintenance
+
+The demo intentionally has no remote yet. When publishing it, use a **separate
+GitHub repository** (suggested name `releasepilot-bite-demo`). Set that as origin
+inside `demo-workspaces/bite`, publish `main` and `efficiency/menu-redesign`, and
+create the PR there. Never push these branches to the ReleasePilot remote.
+`DEMO-PR.md` in the demo supplies the review description. ReleasePilot must watch
+that demo repository, verify its clean merged build, and obtain human approval.
+No actual merge or release approval is performed by preparation.
+
+Commit application bug fixes separately with `fix(bite): ...`. Reserve
+`demo(bite): ...` for narrative checkpoints and `feat(bite): ...` for the actual
+flag-covered redesign. Do not reset, rewrite or auto-merge either history.
+If refreshing the snapshot, preserve this v1 demo and choose a new version/folder
+explicitly; the preparation command deliberately refuses replacement.

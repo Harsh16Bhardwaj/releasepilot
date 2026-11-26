@@ -1,0 +1,54 @@
+/* Intentionally ordinary starting UI, scoped to the safe original experience.
+   The redesign PR improves presentation; ordering and accessibility stay intact. */
+.original .hero {
+  background: #f1f2f3;
+  border-radius: 4px;
+  border: 1px solid #d7dad8;
+}
+.original .hero-content {
+  padding: 26px;
+}
+.original h1,
+.original h1 em {
+  font-family: Arial, sans-serif;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: #303734;
+}
+.original .hero-eyebrow {
+  letter-spacing: 0;
+  color: #505953;
+}
+.original .food-card,
+.original .cart,
+.original .restaurant-mark {
+  border-radius: 4px;
+  box-shadow: none;
+}
+.original .food-card {
+  border-color: #d7dad8;
+}
+.original .food-photo img {
+  border-radius: 2px;
+}
+.original .category-tabs button,
+.original .quick-filters button {
+  border-radius: 4px;
+}
+.original .offer {
+  background: #f3f3f3;
+  border: 1px dashed #b8beba;
+  border-radius: 4px;
+}
+.original .hero-cta,
+.original .add-button,
+.original .checkout-button {
+  border-radius: 4px;
+}
+.original .hero-cta,
+.original .checkout-button {
+  background: #45564d;
+}
+@media (max-width: 600px) {
+  .original .hero-content { padding: 18px; }
+}

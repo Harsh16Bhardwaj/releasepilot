@@ -1,6 +1,6 @@
 # Controller implementation status — 26 November 2026
 
-Branch `efficiency/release-controller` from `57ab9ba`. Parent owns final review/commit/push. Parent-created `docs/IMPLEMENTATION-AGENT.md` is preserved. No PR merged or release approved.
+Branch `efficiency/release-controller` from `57ab9ba`. Controller implementation committed locally as `fda397a` after parent reran typecheck and all 36 tests. No push, PR merge or release approval performed. Demo history is maintained independently via `demo-kit/README.md`.
 
 ## Completed locally
 
@@ -13,7 +13,7 @@ Branch `efficiency/release-controller` from `57ab9ba`. Parent owns final review/
 
 ## Still pending
 
-- Parent source review and final commit/push; do not call the implementation production-ready.
+- Further source review and eventual project push/PR; do not call the implementation production-ready.
 - Local `PILOT_CONTROL_SECRET` configuration shared by Bite/Pilot. The isolated service fixture was verified; the owner-connected service was not left running.
 - Supported flag-covered demo PR and human merge; PR #1 is infrastructure/manual.
 - Clean exact merged build, fresh actual Flagsmith baseline, human progression/restoration permissions and real healthy/failing rollout/recovery acceptance.

@@ -7,6 +7,7 @@
     "node": ">=22.13"
   },
   "scripts": {
+    "demo:prepare": "node scripts/prepare-bite-demo.mjs",
     "traffic": "tsx src/traffic/cli.ts",
     "traffic:server": "tsx src/traffic/server.ts",
     "traffic:verify": "tsx scripts/verify-traffic.ts",

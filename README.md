@@ -2,6 +2,15 @@
 
 A local release agent for Flagsmith, with **Bite**, a working food-ordering website, and **Traffic Lab**, a separate simulated-visitor service and comparison board. The controller and operator surface now have local implementation and safety tests. Real human-approved progression/rollback acceptance is still pending. See `docs/CONTROLLER-EVIDENCE.md` and `docs/IMPLEMENTATION-AGENT-STATUS.md`.
 
+## Separate demonstration repository
+
+Project/controller commits stay in this checkout. Run `npm.cmd run demo:prepare`
+from a clean committed checkout to create independent baseline and redesign Git
+worktrees under ignored `demo-workspaces/`. Only Bite sources are exported; no
+credentials, operational databases or controller history are copied. See
+[demo-kit/README.md](demo-kit/README.md) for the two branches, preview ports and
+separate demo-PR workflow. Demonstration changes must never target this repository.
+
 ## Run Bite now
 
 ```powershell
