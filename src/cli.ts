@@ -5,14 +5,10 @@ import { config, repository, redact, root } from "./config.js";
 import { Store } from "./store.js";
 import { GitHub } from "./github.js";
 import { analyze, command } from "./analysis.js";
-import {
-  FlagsmithManagement,
-  probe,
-  requireFlagsmith,
-  scope,
-} from "./flagsmith.js";
+import { FlagsmithManagement, probe, requireFlagsmith } from "./flagsmith.js";
 import { githubCredential } from "./credentials.js";
 import { startPilot } from "./pilot-service.js";
+import { foundationGate as gate, recordBundleProof } from "./gate.js";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -90,8 +86,8 @@ if (values.help || !values.repo) {
       print(report);
       if (action === "start") {
         if (!report.gate.passed)
-          throw new Error(
-            "Live foundation gate is not fresh/passed; run diagnostics and repair the gate before starting Pilot.",
+          console.log(
+            "Starting observer mode: waiting for real PR/analysis and foundation proofs. Release permissions and exposure remain gated.",
           );
         await startPilot(repo, cfg, github, store);
       } else if (checks.some((c) => !c.ok)) process.exitCode = 2;
@@ -114,14 +110,7 @@ if (values.help || !values.repo) {
           "Sign in using ChatGPT before analysis; API billing is disabled by policy",
         );
       const bundle = await github.bundle(Number(values.pr));
-      store.record("profile", bundle.profile);
-      store.report("repository-profile", bundle.profile);
-      store.record("github_proof", {
-        at: new Date().toISOString(),
-        pr: bundle.pr,
-        headSha: bundle.headSha,
-        fileCount: bundle.files.length,
-      });
+      recordBundleProof(store, bundle);
       console.log(
         `Read real PR #${bundle.pr}, ${bundle.files.length} changed files. Running fresh Codex analysis...`,
       );
@@ -142,49 +131,4 @@ if (values.help || !values.repo) {
     if (locked) store?.release();
     store?.close();
   }
-}
-
-async function gate(
-  store: Store,
-  cfg: ReturnType<typeof config>,
-  github: GitHub,
-) {
-  const gh = store.latest("github_proof"),
-    ai = store.latest("analysis"),
-    flags = store.latest("flagsmith_proof"),
-    snapshot = store.latest("probe_snapshot"),
-    restored = store.latest("probe_restored");
-  const fresh = (date: unknown) =>
-    typeof date === "string" && Date.now() - Date.parse(date) < 24 * 3600_000;
-  let currentHead: string | null = null;
-  if (gh)
-    try {
-      currentHead = (await github.get(`/repos/${github.repo}/pulls/${gh.pr}`))
-        .head.sha;
-    } catch {
-      /* a failed current-state check must not pass the gate */
-    }
-  const checks = {
-    realPR: !!gh && fresh(gh.at) && currentHead === gh.headSha,
-    freshCodexAnalysis:
-      !!ai &&
-      fresh(ai.analyzedAt) &&
-      ai.headSha === gh?.headSha &&
-      currentHead === ai.headSha &&
-      ai.pr === gh?.pr,
-    flagsmithMutationReadbackCohortsAndRestore:
-      !!flags &&
-      fresh(flags.at) &&
-      flags.scope === scope(cfg) &&
-      flags.restored === true,
-    noOutstandingRestoration: !snapshot || restored?.snapshotId === snapshot.id,
-  };
-  return {
-    sprint: 1,
-    passed: Object.values(checks).every(Boolean),
-    checks,
-    next: Object.values(checks).every(Boolean)
-      ? "Sprint 2 prerequisites satisfied; verify proof reports before implementation."
-      : "Sprint 2 is blocked. Complete the missing live proofs; mocks cannot satisfy this gate.",
-  };
 }

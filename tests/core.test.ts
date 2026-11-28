@@ -166,3 +166,14 @@ test("analysis rejects invented evidence, stale revisions and unsafe progression
   unsafe.classification = "progressive_rollout";
   assert.throws(() => validateAnalysis(unsafe, bundle), /requires/);
 });
+
+test("unchanged supporting evidence must belong to the exact PR head", () => {
+  const withSupport = { ...bundle, supportingFiles: [
+    { path: "src/bite/server.ts", sha: "abc", content: 'const fallback = "original";' },
+  ] };
+  const value = analysis();
+  value.evidence = [{ path: "src/bite/server.ts", line: 1, quote: "original", claim: "safe fallback" }];
+  assert.doesNotThrow(() => validateAnalysis(value, withSupport));
+  withSupport.supportingFiles[0].sha = "older-revision";
+  assert.throws(() => validateAnalysis(value, withSupport), /evidence/);
+});

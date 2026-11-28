@@ -14,6 +14,7 @@ import { root, redact, type Config } from "./config.js";
 import { GitHub } from "./github.js";
 import { Store } from "./store.js";
 import { analyze } from "./analysis.js";
+import { foundationGate, recordBundleProof, withFoundation } from "./gate.js";
 import {
   FlagsmithManagement,
   cleanRules,
@@ -85,6 +86,33 @@ export async function startPilot(
     throw Error("FLAGSMITH_ROLLOUT_SEGMENT_ID required");
   }
   const api = new FlagsmithManagement(menuCfg);
+  let readiness = await foundationGate(analysisStore, cfg, github);
+  let checkingGate = false;
+  const releaseGates = new Map<
+    string,
+    Awaited<ReturnType<typeof foundationGate>>
+  >();
+  async function refreshReadiness() {
+    if (checkingGate || stopped) return;
+    checkingGate = true;
+    try {
+      readiness = await foundationGate(analysisStore, cfg, github);
+      for (const r of store
+        .all()
+        .filter(
+          (r) => r.plan.repo === repo && r.plan.environment === environmentId,
+        ))
+        releaseGates.set(
+          r.id,
+          await foundationGate(analysisStore, cfg, github, {
+            pr: r.plan.pr,
+            head: r.plan.head,
+          }),
+        );
+    } finally {
+      checkingGate = false;
+    }
+  }
   let managementEnvironmentId: string | null = null;
   async function app(path: string, method = "GET", value?: unknown) {
     const response = await fetch(new URL(path, bite), {
@@ -149,7 +177,26 @@ export async function startPilot(
     },
     desired: (original, p) => withPercentage(original as any, p),
     write: async (value) => {
-      await api.apply(value as any);
+      const release = store
+        .all()
+        .find(
+          (r) =>
+            r.plan.repo === repo &&
+            r.plan.environment === environmentId &&
+            ["Applying", "Rolling back"].includes(r.state),
+        );
+      if (!release) throw Error("Owned active release action required");
+      if (release.state === "Rolling back") {
+        // Existing authorized restoration remains available even when proof ages out.
+        await api.apply(value as any);
+      } else
+        await withFoundation(
+          analysisStore,
+          cfg,
+          github,
+          { pr: release.plan.pr, head: release.plan.head },
+          () => api.apply(value as any),
+        );
     },
     propagated: async (p) => {
       const expected =
@@ -275,6 +322,7 @@ export async function startPilot(
       const bundle = await github.bundle(detail.pr);
       if (bundle.headSha !== detail.head)
         throw Error("PR revision changed before analysis");
+      recordBundleProof(analysisStore, bundle);
       const result = await analyze(bundle, cfg, analysisStore);
       store.db
         .prepare("UPDATE ingestion SET state='completed',body=? WHERE key=?")
@@ -306,6 +354,10 @@ export async function startPilot(
   function snapshot() {
     return {
       repo,
+      foundation: readiness,
+      mode: readiness.passed
+        ? "Release gates available"
+        : "Observer only — release permissions/exposure blocked",
       watcher: { lastSync, error, syncing, analyzing, nextSync },
       environment: environmentId,
       releases: store
@@ -320,6 +372,7 @@ export async function startPilot(
           return {
             ...r,
             approvalScope: approvalScope(r),
+            foundation: releaseGates.get(r.id) || null,
             latestWindow: latest ? JSON.parse(latest.body) : null,
           };
         }),
@@ -438,7 +491,13 @@ export async function startPilot(
       if (r.plan.repo !== repo || r.plan.environment !== environmentId)
         throw Error("Release outside service scope");
       if (path === "/api/approve") {
-        store.approve(r.id, body.scope, body.progress, body.rollback);
+        await withFoundation(
+          analysisStore,
+          cfg,
+          github,
+          { pr: r.plan.pr, head: r.plan.head },
+          () => store.approve(r.id, body.scope, body.progress, body.rollback),
+        );
       } else if (path === "/api/plan") {
         store.revise(r.id, { ...r.plan, percentages: body.percentages });
       } else if (path === "/api/hold") {
@@ -475,8 +534,24 @@ export async function startPilot(
         }
         if (!commanding && Date.now() >= nextController) {
           nextController = Date.now() + 15_000;
-          for (const r of store.all().filter((r) => r.plan.repo === repo))
+          void refreshReadiness();
+          for (const r of store.all().filter((r) => r.plan.repo === repo)) {
+            if (r.state === "Waiting for deployment") {
+              try {
+                await withFoundation(
+                  analysisStore,
+                  cfg,
+                  github,
+                  { pr: r.plan.pr, head: r.plan.head },
+                  () => {},
+                );
+              } catch (e) {
+                controller.hold(r, redact(String(e)));
+                continue;
+              }
+            }
             await controller.tick(r.id);
+          }
         }
         void analyzeNext();
         for (const client of clients) client.write("data: refresh\n\n");
@@ -500,13 +575,13 @@ export async function startPilot(
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
   });
-  while (cycling || analyzing || syncing)
+  while (cycling || analyzing || syncing || checkingGate)
     await new Promise((resolve) => setTimeout(resolve, 100));
   store.close();
 }
 
-const dashboard = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>ReleasePilot operator</title><style>body{font:16px system-ui;max-width:1100px;margin:40px auto;padding:20px;background:#111b27;color:#ecf1f7}button,input,textarea{font:inherit;padding:8px;margin:6px;background:#213247;color:inherit;border:1px solid #638097;border-radius:5px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#172637;padding:16px}article{border:1px solid #638097;padding:20px;margin:20px 0}label{display:block}small{color:#b9cadd}</style><h1>ReleasePilot operator</h1><p>Local demo policies. Human permissions bind the displayed PR revision and immutable plan. Simulated traffic is labelled in evidence; it does not prove real-user preference.</p><button id="sync">Sync GitHub</button><p id="notice"></p><h2>Connection and watcher</h2><pre id="watcher"></pre><h2>Validated analysis jobs</h2><pre id="jobs"></pre><form id="create"><h3>Create a release from validated progressive analysis</h3><input name="pr" type="number" placeholder="PR number" required><input name="head" placeholder="40-character head SHA" required><input name="flag" value="menu_redesign" required><input name="percentages" value="5,25,50,100" required><button>Create proposal</button></form><main id="releases"></main><h2>Incidents and audit</h2><pre id="audit"></pre><script>
+const dashboard = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>ReleasePilot operator</title><style>body{font:16px system-ui;max-width:1100px;margin:40px auto;padding:20px;background:#111b27;color:#ecf1f7}button,input,textarea{font:inherit;padding:8px;margin:6px;background:#213247;color:inherit;border:1px solid #638097;border-radius:5px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#172637;padding:16px}article{border:1px solid #638097;padding:20px;margin:20px 0}label{display:block}small{color:#b9cadd}</style><h1>ReleasePilot operator</h1><p>Local demo policies. Human permissions bind the displayed PR revision and immutable plan. Simulated traffic is labelled in evidence; it does not prove real-user preference.</p><button id="sync">Sync GitHub</button><p id="notice"></p><h2>Foundation readiness</h2><pre id="foundation"></pre><h2>Connection and watcher</h2><pre id="watcher"></pre><h2>Validated analysis jobs</h2><pre id="jobs"></pre><form id="create"><h3>Create a release from validated progressive analysis</h3><input name="pr" type="number" placeholder="PR number" required><input name="head" placeholder="40-character head SHA" required><input name="flag" value="menu_redesign" required><input name="percentages" value="5,25,50,100" required><button>Create proposal</button></form><main id="releases"></main><h2>Incidents and audit</h2><pre id="audit"></pre><script>
 let csrf='',lastReleases='';const $=id=>document.getElementById(id);async function post(path,body){try{const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Pilot-CSRF':csrf},body:JSON.stringify(body)});const v=await r.json();$('notice').textContent=r.ok?'Command recorded':v.error;await refresh()}catch(e){$('notice').textContent=String(e)}}
 function pre(value){const p=document.createElement('pre');p.textContent=JSON.stringify(value,null,2);return p}
-async function refresh(){const r=await fetch('/api/state');if(!r.ok){$('notice').textContent='Session expired. Reload this page.';return}const s=await r.json();csrf=s.csrf;$('watcher').textContent=JSON.stringify(s.watcher,null,2);$('jobs').textContent=JSON.stringify(s.jobs,null,2);$('audit').textContent=JSON.stringify({incidents:s.incidents,audit:s.audit},null,2);const signature=JSON.stringify(s.releases);if(signature===lastReleases)return;lastReleases=signature;$('releases').replaceChildren();for(const x of s.releases){const a=document.createElement('article');const h=document.createElement('h2');h.textContent=x.state+' — PR #'+x.plan.pr;a.append(h,pre(x));if(x.latestWindow){const w=x.latestWindow.window;for(const [label,c]of [['Control',x.plan.percentages[x.stage]===100&&x.baseline?x.baseline.control:w.control],['Treatment',w.treatment]]){const l=document.createElement('label');l.textContent=label+': '+c.completed+'/50 complete sessions; cart '+(c.cartRate===null?'missing':c.cartRate.toFixed(1)+'%');const samples=document.createElement('progress');samples.max=50;samples.value=c.completed;const rate=document.createElement('progress');rate.max=100;rate.value=c.cartRate||0;l.append(samples,rate);a.append(l)}}const stages=document.createElement('input');stages.value=x.plan.percentages.join(',');a.append(stages);const edit=document.createElement('button');edit.textContent='Save new plan revision';edit.onclick=()=>post('plan',{id:x.id,percentages:stages.value.split(',').map(Number)});a.append(edit);const p=document.createElement('input'),b=document.createElement('input');p.type=b.type='checkbox';for(const [c,text]of [[p,'Allow progression for this scope'],[b,'Allow restoration on breach for this scope']]){const l=document.createElement('label');l.append(c,document.createTextNode(text));a.append(l)}for(const [label,path]of [['Record explicit permissions','approve'],['Hold','hold'],['Review restart reconciliation','reconcile'],['Restore captured configuration','rollback']]){const button=document.createElement('button');button.textContent=label;button.onclick=()=>post(path,{id:x.id,scope:x.approvalScope,progress:p.checked,rollback:b.checked});a.append(button)}$('releases').append(a)}}
+async function refresh(){const r=await fetch('/api/state');if(!r.ok){$('notice').textContent='Session expired. Reload this page.';return}const s=await r.json();csrf=s.csrf;$('foundation').textContent=JSON.stringify({mode:s.mode,...s.foundation},null,2);$('watcher').textContent=JSON.stringify(s.watcher,null,2);$('jobs').textContent=JSON.stringify(s.jobs,null,2);$('audit').textContent=JSON.stringify({incidents:s.incidents,audit:s.audit},null,2);const signature=JSON.stringify(s.releases);if(signature===lastReleases)return;lastReleases=signature;$('releases').replaceChildren();for(const x of s.releases){const a=document.createElement('article');const h=document.createElement('h2');h.textContent=x.state+' — PR #'+x.plan.pr;a.append(h,pre(x));if(x.latestWindow){const w=x.latestWindow.window;for(const [label,c]of [['Control',x.plan.percentages[x.stage]===100&&x.baseline?x.baseline.control:w.control],['Treatment',w.treatment]]){const l=document.createElement('label');l.textContent=label+': '+c.completed+'/50 complete sessions; cart '+(c.cartRate===null?'missing':c.cartRate.toFixed(1)+'%');const samples=document.createElement('progress');samples.max=50;samples.value=c.completed;const rate=document.createElement('progress');rate.max=100;rate.value=c.cartRate||0;l.append(samples,rate);a.append(l)}}const stages=document.createElement('input');stages.value=x.plan.percentages.join(',');a.append(stages);const edit=document.createElement('button');edit.textContent='Save new plan revision';edit.onclick=()=>post('plan',{id:x.id,percentages:stages.value.split(',').map(Number)});a.append(edit);const p=document.createElement('input'),b=document.createElement('input');p.type=b.type='checkbox';for(const [c,text]of [[p,'Allow progression for this scope'],[b,'Allow restoration on breach for this scope']]){const l=document.createElement('label');l.append(c,document.createTextNode(text));a.append(l)}for(const [label,path]of [['Record explicit permissions','approve'],['Hold','hold'],['Review restart reconciliation','reconcile'],['Restore captured configuration','rollback']]){const button=document.createElement('button');button.textContent=label;if(path==='approve')button.disabled=!x.foundation?.passed;button.onclick=()=>post(path,{id:x.id,scope:x.approvalScope,progress:p.checked,rollback:b.checked});a.append(button)}$('releases').append(a)}}
 $('sync').onclick=()=>post('sync',{});$('create').onsubmit=e=>{e.preventDefault();const f=new FormData(e.target);post('create',{pr:Number(f.get('pr')),head:f.get('head'),flag:f.get('flag'),percentages:String(f.get('percentages')).split(',').map(Number)})};refresh();const stream=new EventSource('/api/stream');stream.onmessage=refresh;stream.onopen=refresh;stream.onerror=()=>{$('notice').textContent='Connection interrupted; reconnecting and reloading persisted state.'};</script></html>`;

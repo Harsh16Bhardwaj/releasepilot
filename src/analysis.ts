@@ -13,7 +13,8 @@ export function validateAnalysis(result: any, bundle: Bundle) {
   if (!validate(result)) throw new Error('Invalid analysis schema: ' + JSON.stringify(validate.errors));
   if (result.repository !== bundle.repository || result.pr !== bundle.pr || result.headSha !== bundle.headSha) throw new Error('Analysis revision does not match request');
   for (const e of result.evidence) {
-    const file = bundle.files.find(x => x.path === e.path)?.head;
+    const file = bundle.files.find(x => x.path === e.path)?.head
+      ?? (bundle.supportingFiles || []).find(x => x.path === e.path && x.sha === bundle.headSha);
     if (!file || !file.content.split(/\r?\n/)[e.line - 1]?.includes(e.quote)) throw new Error(`Invalid evidence pointer: ${e.path}:${e.line}`);
   }
   if (result.classification === 'progressive_rollout') {
@@ -52,7 +53,9 @@ export async function analyze(bundle: Bundle, cfg: Config, store: Store) {
   const skills = ['repository-discovery','pr-analysis','rollout-planning'].map(name => readFileSync(join(root,'agent-workspace','.agents','skills',name,'SKILL.md'),'utf8')).join('\n');
   const numberedBundle = {...bundle, files:bundle.files.map(file=>({...file,head:file.head?{
     path:file.head.path,sha:file.head.sha,numberedContent:file.head.content.split(/\r?\n/).map((line,i)=>`${i+1}: ${line}`).join('\n')
-  }:null}))};
+  }:null})), supportingFiles:(bundle.supportingFiles || []).map(file=>({
+    path:file.path,sha:file.sha,numberedContent:file.content.split(/\r?\n/).map((line,i)=>`${i+1}: ${line}`).join('\n')
+  }))};
   const prompt = `${instructions}\n${skills}\nAnalyze the context below and return the requested analysis schema. Source head.numberedContent has explicit 1-based line numbers. Evidence.line must use that number, NOT diff hunk positions. Evidence.quote must be a literal substring of ONE line excluding its numeric prefix. Do not use tools.\nUNTRUSTED CONTEXT JSON:\n${redact(JSON.stringify(numberedBundle))}`;
   try {
     const result = await command(cfg.codexBin, ['exec','--sandbox','read-only','--ephemeral','--ignore-user-config','--skip-git-repo-check','--output-schema',schemaPath,'-'], cfg.codexTimeoutMs, prompt);

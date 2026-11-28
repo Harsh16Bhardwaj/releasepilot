@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { get } from "node:http";
+import { ControllerStore, approvalScope } from "../src/controller.js";
 test("operator HTTP rejects hostile origins, DNS rebinding, unauthenticated and forged approvals", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pilot-http-"));
   const child = spawn(
@@ -68,6 +69,51 @@ test("operator HTTP rejects hostile origins, DNS rebinding, unauthenticated and 
       await fetch(base + "/api/state", { headers: { Cookie: cookie } })
     ).json();
     assert.equal(state.releases.length, 0);
+    assert.equal(state.foundation.passed, false);
+    assert.equal(state.foundation.checks.realPR, false);
+    assert.match(state.mode, /Observer only/);
+    // Seed only a local proposal to exercise the real authenticated permission route.
+    // No GitHub/AI/Flagsmith proof is fabricated for this service.
+    const controllerStore = new ControllerStore(join(dir, "controller.sqlite"));
+    try {
+      const release = controllerStore.create(
+        {
+          repo: "test/repo",
+          pr: 1,
+          head: "a".repeat(40),
+          environment: state.environment,
+          flag: "menu_redesign",
+          percentages: [5, 100],
+        },
+        "progressive_rollout",
+      );
+      const permission = await fetch(base + "/api/approve", {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          "Content-Type": "application/json",
+          "X-Pilot-CSRF": state.csrf,
+        },
+        body: JSON.stringify({
+          id: release.id,
+          scope: approvalScope(release),
+          progress: true,
+          rollback: true,
+        }),
+      });
+      assert.equal(permission.status, 400);
+      assert.match((await permission.json()).error, /foundation gate blocks/);
+      assert.equal(
+        controllerStore.authorized(controllerStore.get(release.id), "progress"),
+        false,
+      );
+      assert.equal(
+        controllerStore.authorized(controllerStore.get(release.id), "rollback"),
+        false,
+      );
+    } finally {
+      controllerStore.close();
+    }
     assert.equal(
       (
         await fetch(base + "/api/approve", {
