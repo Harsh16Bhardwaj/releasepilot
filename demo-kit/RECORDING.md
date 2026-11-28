@@ -49,7 +49,10 @@ an empty change. It pushes the recording branch and creates/reuses its demo PR.
 It does NOT merge, approve or deploy it. Git push alone does not create a PR;
 the helper performs that separate GitHub action.
 
-Watch the operator for discovered PR, analysis job and code evidence. Analysis
+Watch the operator for discovered PR, analysis job and code evidence. A validated
+progressive `menu_redesign` analysis automatically creates an Awaiting approval
+proposal, without granting any permission. Blocked analyses create no proposal;
+existing approved work is never replaced silently. Analysis
 can take longer than one polling interval. A valid result is not guaranteed to
 be progressive: missing evidence or an unsafe change must be blocked visibly.
 The bundle includes bounded unchanged Bite SDK/fallback/metric source at the
@@ -86,7 +89,7 @@ npm.cmd run traffic -- --scenario healthy --mode flagsmith --sessions 80 --rate 
 
 Let this finite batch complete. Show UI comparison pages with `preview=original`
 so an unfinished browser session does not make the measurement window incomplete.
-Create the proposal from the validated PR/SHA; record human progression and
+Review the automatically prepared proposal; record human progression and
 restoration permissions separately. The agent checks merged deployment, baseline
 and actual SDK propagation before applying its first stage.
 
@@ -112,8 +115,9 @@ holds. Demo metrics model behavior; they cannot prove humans prefer the design.
 - Owner-connected Pilot starts, authenticates, polls the empty demo repo and
   exposes operator state. Missing PR/analysis is honestly displayed as observer
   mode, not a passed release gate.
-- Typecheck and 40 local tests passed at preparation, including rejection of
-  permission recording with missing proofs and exact-head support evidence.
+- Typecheck and 44 local tests passed at preparation, including rejection of
+  permission recording with missing proofs, exact-head support evidence and
+  automatic proposals that grant neither permissions nor mutation intents.
 
 No recording PR, human merge/permission or real controller rollout has happened
 yet. Browser automation is disabled in Work settings; HTTP/service validation

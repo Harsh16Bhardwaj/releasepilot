@@ -14,6 +14,7 @@ import { root, redact, type Config } from "./config.js";
 import { GitHub } from "./github.js";
 import { Store } from "./store.js";
 import { analyze } from "./analysis.js";
+import { proposeFromAnalysis } from "./proposal.js";
 import { foundationGate, recordBundleProof, withFoundation } from "./gate.js";
 import {
   FlagsmithManagement,
@@ -335,6 +336,9 @@ export async function startPilot(
         head: detail.head,
         classification: result.classification,
       });
+      // Local proposal creation has no permission/write authority. Its failures
+      // are audited separately and must not turn validated analysis into failure.
+      proposeFromAnalysis(store, repo, environmentId, result);
     } catch (e) {
       store.db
         .prepare("UPDATE ingestion SET state='failed' WHERE key=?")
