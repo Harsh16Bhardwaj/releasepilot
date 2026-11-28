@@ -1,5 +1,8 @@
 # Local demo inventory — 26 November 2026
 
+Historical v1 snapshot. For the active published baseline, staged recording
+branch and running connected services on 28 November, see [RECORDING.md](RECORDING.md).
+
 ## Project history
 
 Repository: `D:\ps5`, branch `efficiency/release-controller`.

@@ -1,5 +1,9 @@
 # Bite demo history — separate from ReleasePilot development
 
+Recording setup on 28 November: see [RECORDING.md](RECORDING.md). The separate
+demo remote now exists, baseline is published and a recording branch has the
+redesign staged for the owner to commit. The v1 tags below remain archived.
+
 ReleasePilot's project checkout is `D:\ps5`. Controller/integration fixes belong
 on its `efficiency/` branches and project PRs. They are never demonstration PRs.
 
@@ -52,10 +56,11 @@ enables the existing polished visual path using the server-issued version for
 
 ## Demo PR and future maintenance
 
-The demo intentionally has no remote yet. When publishing it, use a **separate
-GitHub repository** (suggested name `releasepilot-bite-demo`). Set that as origin
-inside `demo-workspaces/bite`, publish `main` and `efficiency/menu-redesign`, and
-create the PR there. Never push these branches to the ReleasePilot remote.
+The prepared snapshot initially has no remote. Its active recording setup now
+uses **Harsh16Bhardwaj/releasepilot-bite-demo**, a separate GitHub repository.
+Only baseline `main` is published; `efficiency/record-menu-redesign` is staged
+for the owner to commit, then `npm.cmd run demo:publish` pushes it and creates
+the PR there. Never push these branches to the ReleasePilot remote.
 `DEMO-PR.md` in the demo supplies the review description. ReleasePilot must watch
 that demo repository, verify its clean merged build, and obtain human approval.
 No actual merge or release approval is performed by preparation.

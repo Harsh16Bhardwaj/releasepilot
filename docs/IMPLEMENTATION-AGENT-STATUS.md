@@ -1,5 +1,13 @@
 # Controller implementation status — 26 November 2026
 
+28 November continuation: the isolated demo remote and local SDK/control
+configuration are prepared. Baseline main is published; the recording branch's
+3-file redesign is staged but uncommitted. Bite/Traffic Lab/Pilot are running.
+Pilot now supports first-PR observer startup without faking a passed gate;
+release permissions/forward writes still require real exact-revision proofs.
+Typecheck, 40 tests and build passed. See `demo-kit/RECORDING.md` for active steps.
+Human PR commit/publish, analysis, merge, deployment and approval remain pending.
+
 Branch `efficiency/release-controller` from `57ab9ba`. Controller implementation committed locally as `fda397a` after parent reran typecheck and all 36 tests. No push, PR merge or release approval performed. Demo history is maintained independently via `demo-kit/README.md`.
 
 ## Completed locally

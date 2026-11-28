@@ -1,5 +1,7 @@
 // Read credentials into process memory only. Never print/store the credential response.
 import { spawnSync } from "node:child_process";
+import { parseArgs } from "node:util";
+const { values } = parseArgs({ options: { create: { type: "boolean" }, name: { type: "string" } } });
 const created = process.argv.includes("--create");
 const result = spawnSync("git", ["credential", "fill"], {
   input: "protocol=https\nhost=github.com\n\n",
@@ -41,7 +43,9 @@ try {
   if (!userResponse.ok)
     throw new Error(`GitHub auth HTTP ${userResponse.status}`);
   const user = (await userResponse.json()) as any;
-  const name = "releasepilot";
+  const name = values.name || "releasepilot";
+  if (!["releasepilot", "releasepilot-bite-demo"].includes(name))
+    throw new Error("Only the authorized ReleasePilot project/demo repository names are supported");
   const existing = await fetch(
     `https://api.github.com/repos/${user.login}/${name}`,
     { headers, redirect: "error" },
@@ -61,7 +65,9 @@ try {
       body: JSON.stringify({
         name,
         description:
-          "Human-approved progressive releases with Flagsmith, plus Bite: a local food-ordering demo.",
+          name === "releasepilot-bite-demo"
+            ? "Bite: isolated food-ordering demo for human-approved Flagsmith progressive releases."
+            : "Human-approved progressive releases with Flagsmith, plus Bite: a local food-ordering demo.",
         private: false,
         auto_init: false,
       }),
