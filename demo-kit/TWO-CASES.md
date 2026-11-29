@@ -1,5 +1,12 @@
 # Two controlled rollout cases
 
+Preparation checkpoint: both latest real PR revisions were scanned by Codex and
+classified progressive_rollout. The live console shows **Healthy rollout** (PR3,
+Awaiting approval) and **Retention drop at20%** (PR4, independently editable queued
+policy). Both saved drafts have3/8/20/45/75/100,30seconds,20pp engagement loss and
+2seconds active-time loss. No release permissions or merge were performed.
+Final project verification passed89 tests, typecheck and production build.
+
 ## Ready PRs
 
 - [Healthy menu, PR3](https://github.com/Harsh16Bhardwaj/releasepilot-bite-demo/pull/3)

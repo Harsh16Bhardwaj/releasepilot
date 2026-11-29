@@ -2,6 +2,15 @@
 
 ## Current handoff
 
+Latest continuation: project commit `5c2b0a6` adds independent job-policy drafts,
+metric dropdowns/thresholds, engagement+observed active-time telemetry, a shared
+10rps simulator budget, enriched real SDK cohorts and finite server-stage batches.
+Real healthy PR3 and retention PR4 are open and latest analyses are progressive.
+Console cards have the requested3/8/20/45/75/100,30s policies saved; PR3 awaits human
+approval and PR4 is queued with an editable draft. Incident JSON includes actual
+window/sample/threshold/recovery evidence.89 tests/typecheck/build passed. Read
+`demo-kit/TWO-CASES.md` before recording. Human merge/deployment/approval remain.
+
 - Branch `efficiency/release-controller`; project and demo histories remain separate.
 - Management console on 3300: job cards, evidence, editable stage/duration/sample/
   metric policy, charts, notes/refinement, audit, simulation controls and retries.
