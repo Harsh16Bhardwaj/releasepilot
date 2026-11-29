@@ -19,6 +19,7 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 export interface RepairRequest { bundle: Bundle; analysis: any; metrics: string[] | { selected: string[]; [key: string]: unknown }; metricContext?: unknown; feedback?: string; parentJobKey?: string; }
 interface SourceFile { path: string; content: string; baseHash: string; }
 interface Change { path: string; baseHash: string | null; content: string; reason: string; }
+interface OutputChange { path: string; baseHash: string | null; content: string | null; edits: {before:string;after:string}[] | null; reason: string; }
 export interface RepairPatch { repository: string; pr: number; headSha: string; summary: string; flagStrategy: string; metricStrategy: string; changes: Change[]; limitations: string[]; }
 export interface RepairCheck { name: string; status: "passed" | "not_run"; detail: string; }
 interface Transport { request(path: string, method?: string, body?: unknown): Promise<any>; }
@@ -58,7 +59,22 @@ function parseTypescript(changes: Change[]) {
 }
 export function validateRepairPatch(value: unknown, request: RepairRequest, files: SourceFile[]) {
   if (!schema(value)) throw Error("Invalid repair schema: " + JSON.stringify(schema.errors));
-  const patch = value as RepairPatch;
+  const output = value as Omit<RepairPatch,"changes"> & {changes:OutputChange[]};
+  const patch: RepairPatch = {...output, changes: output.changes.map(change => {
+    if (change.edits !== null) {
+      const source = files.find(file => file.path === change.path);
+      if (!source || change.content !== null) throw Error("Anchored edits require existing source and null full content");
+      let content = source.content;
+      for (const edit of change.edits) {
+        const index = content.indexOf(edit.before);
+        if (index < 0 || content.indexOf(edit.before, index + 1) !== -1) throw Error("Repair edit anchor is absent or ambiguous");
+        content = content.slice(0, index) + edit.after + content.slice(index + edit.before.length);
+      }
+      return {path:change.path,baseHash:change.baseHash,content,reason:change.reason};
+    }
+    if (typeof change.content !== "string") throw Error("Repair must include edits or full source content");
+    return {path:change.path,baseHash:change.baseHash,content:change.content,reason:change.reason};
+  })};
   if (patch.repository !== request.bundle.repository || patch.pr !== request.bundle.pr || patch.headSha !== request.bundle.headSha) throw Error("Repair source revision mismatch");
   const seen = new Set<string>();
   let bytes = 0;
@@ -174,6 +190,14 @@ export class RepairWorker {
       const input = JSON.parse(request);
       return { ...row, sourcePr: row.pr, sourceHead: row.head, url: row.pr_url, parentJobKey: input.parentJobKey || null, feedback: input.feedback || "", metrics: Array.isArray(input.metrics) ? input.metrics : input.metrics.selected, checks: checks ? JSON.parse(checks) : [], requiresReview: true, fullChecksPassed: false };
     });
+  }
+  retry(id:string) {
+    if(this.busy)throw Error("Repair worker is active; retry after the current operation");
+    const job=this.db.prepare("SELECT state FROM repair_jobs WHERE id=? AND repo=?").get(id,this.repo) as {state:string}|undefined;
+    if(!job||job.state!=="failed")throw Error("Only a failed repair can be explicitly retried");
+    this.db.prepare("UPDATE repair_jobs SET state='queued',attempts=0,next_at=0,error=NULL WHERE id=? AND repo=?").run(id,this.repo);
+    this.event(id,"repair_retry_requested",{sourceChecksStillRequired:true});
+    return this.list().find(job=>job.id===id)!;
   }
   private update(id: string, values: Record<string, any>) {
     const keys = Object.keys(values);

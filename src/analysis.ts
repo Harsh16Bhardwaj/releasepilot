@@ -45,7 +45,10 @@ export function commandFailure(stderr: string) {
     } catch { /* plain-text CLI diagnostics are supported too */ }
     if (message) return redact(message).slice(0, 1200);
   }
-  return redact(stderr.trim().split(/\r?\n/).slice(-3).join('\n')).slice(-1200);
+  const tail=stderr.trim().split(/\r?\n/).slice(-3).join('\n');
+  if(tail.length>800||/UNTRUSTED|baseHash|numberedContent/.test(tail))
+    return 'CLI stopped without a structured result. Retry the job or check authentication.';
+  return redact(tail);
 }
 
 export async function command(binary: string, args: string[], timeout: number, input?: string) {

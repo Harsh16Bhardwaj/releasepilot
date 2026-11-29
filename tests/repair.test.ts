@@ -19,7 +19,18 @@ function request(): RepairRequest {
   return { bundle: { repository: repo, pr: 1, headSha: head, files: [], profile: { paths: sources.map(s => s.path) } } as unknown as Bundle,
     analysis: { classification: "needs_flag", flag: { readiness: "missing" } }, metrics: [] };
 }
-const patch = () => ({ repository: repo, pr: 1, headSha: head, summary: "Gate redesigned presentation", flagStrategy: "Server-issued version with original fallback", metricStrategy: "Preserve existing collector", changes: [{ path: sources[0].path, baseHash: sources[0].baseHash, content: app.replace("const redesigned = false", 'const redesigned = session?.version === "redesign"'), reason: "Honor flag" }], limitations: ["Full build/runtime checks not executed"] });
+const patch = () => ({ repository: repo, pr: 1, headSha: head, summary: "Gate redesigned presentation", flagStrategy: "Server-issued version with original fallback", metricStrategy: "Preserve existing collector", changes: [{ path: sources[0].path, baseHash: sources[0].baseHash, content: app.replace("const redesigned = false", 'const redesigned = session?.version === "redesign"'), edits:null, reason: "Honor flag" }], limitations: ["Full build/runtime checks not executed"] });
+
+test("bounded anchored edits preserve unrelated source and reject ambiguous matches", () => {
+  const value:any=patch();value.changes[0].content=null;
+  value.changes[0].edits=[{before:'const redesigned = false',after:'const redesigned = session?.version === "redesign"'}];
+  const result=validateRepairPatch(value,request(),sources);
+  assert.equal(result.patch.changes[0].content,patch().changes[0].content);
+  value.changes[0].edits[0].before='not present';
+  assert.throws(()=>validateRepairPatch(value,request(),sources),/anchor/);
+  value.changes[0].edits[0].before='const';
+  assert.throws(()=>validateRepairPatch(value,request(),sources),/anchor/);
+});
 
 test("repair patches require exact revision/source hashes, bounded paths and real fallback code", () => {
   assert.equal(validateRepairPatch(patch(), request(), sources).checks.filter(c => c.status === "not_run").length, 2);
@@ -95,6 +106,20 @@ test("worker creates one review-only stacked PR and deduplicates the exact sourc
     assert.equal(f.counters().prs, 1);
     assert.equal(f.counters().generations, 1);
   } finally { f.close(); }
+});
+
+test("manual repair retry is bounded to a failed scoped job and preserves failure history", () => {
+  const f=fixture();
+  try {
+    const job=f.worker.enqueue(request());
+    assert.throws(()=>f.worker.retry(job.id),/failed repair/);
+    f.worker.db.prepare("UPDATE repair_jobs SET state='failed',attempts=3,error='test failure' WHERE id=?").run(job.id);
+    const result=f.worker.retry(job.id);
+    assert.equal(result.state,'queued');assert.equal(result.attempts,0);
+    assert.equal(f.worker.db.prepare("SELECT count(*) n FROM repair_events WHERE kind='repair_retry_requested'").get()?.n,1);
+    assert.deepEqual(f.counters(),{writes:0,prs:0,generations:0});
+    assert.throws(()=>f.worker.retry('different-job'),/failed repair/);
+  } finally {f.close();}
 });
 
 test("ambiguous PR creation is reconciled instead of creating a duplicate", async () => {

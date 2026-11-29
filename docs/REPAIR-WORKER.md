@@ -28,6 +28,12 @@ source outputs have bounded sizes. Repaired/refined App code must retain the
 server-issued `session.version` presentation choice and original fallback;
 the server must retain identity-based `menu_redesign` SDK evaluation.
 
+Large existing files use small exact `before`/`after` edits anchored to their
+provided content hash. Each anchor must match once; absent/ambiguous anchors fail.
+New files can supply full content. This avoids regenerating an entire application
+for a one-line fix. Explicit Retry code repair preserves history and rechecks the
+current source; it cannot approve a release or override an active worker.
+
 Selected metric collection/aggregate symbols are checked statically. This is
 not runtime proof. The existing SQLite pipeline is the supported business-metric
 adapter. HTTP instrumentation may use **prom-client 15.1.3**, an Apache-2.0 open
@@ -67,7 +73,7 @@ explicit release permissions are still required.
 ## Verification
 
 `npm.cmd run check` passed. `npx.cmd tsx --test tests/repair.test.ts` passed all
-eight focused tests: source/hash/path/fallback/syntax rejection, missing metric
+focused tests: source/hash/path/fallback/syntax rejection, anchored edits, missing metric
 coverage, duplicate enqueue, stacked PR publication, ambiguous POST recovery,
 source revision refusal, unsupported SDK setup, restart and branch drift,
 and pinned package overlay. Transport/model doubles exercise those tests; no

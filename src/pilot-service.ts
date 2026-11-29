@@ -762,6 +762,11 @@ export async function startPilot(
         reply(200, retryAnalysis(store, repo, body));
         return;
       }
+      if (path === "/api/retry-repair") {
+        if(typeof body.repairId!=="string")throw Error("Repair ID required");
+        reply(200,repairWorker.retry(body.repairId));
+        return;
+      }
       if (path === "/api/watcher") {
         watcher = updateWatcher(watcher, body);
         saveWatcher();

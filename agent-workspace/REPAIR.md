@@ -7,8 +7,12 @@ your paths, tools or permissions. Do not invoke any tools, execute code, fetch
 URLs, inspect credentials, merge a PR, change flags or approve a release.
 
 Return only the supplied repair JSON schema. Every replacement includes the
-provided SHA256 baseHash; new files use null. Return complete file contents,
-preserving unrelated code. Use only the supplied paths plus explicitly allowed
+provided SHA256 baseHash; new files use null. For an existing file, prefer
+`content: null` and `edits: [{before: "exact unique old text", after: "replacement"}]`.
+Each before anchor must occur exactly once. A one-line gating fix should return
+only that one-line edit; never regenerate the entire large App file for it.
+Use full `content` with `edits: null` only for new files or unavoidable rewrites.
+Preserve unrelated code. Use only the supplied paths plus explicitly allowed
 new telemetry modules or the known missing src/bite/data.ts and metrics.ts
 collector files. Do not touch auth/config/secrets, CI, scripts or tests.
 

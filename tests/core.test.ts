@@ -26,6 +26,7 @@ test("CLI failures report the structured error instead of echoing repository con
   const stderr = 'UNTRUSTED SOURCE: long repository text\nERROR: ' + JSON.stringify({ error: { message: 'Invalid output schema' } });
   assert.equal(commandFailure(stderr), 'Invalid output schema');
   assert.equal(commandFailure('ERROR: Authentication unavailable'), 'Authentication unavailable');
+  assert.doesNotMatch(commandFailure('UNTRUSTED CONTEXT: ' + 'source content '.repeat(200)), /source content/);
 });
 test("Codex inherits OS/auth location but no integration or billing credentials", () => {
   const env = codexEnvironment({

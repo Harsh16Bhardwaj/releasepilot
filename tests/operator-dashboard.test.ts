@@ -163,3 +163,15 @@ test("failed job exposes an explicit retry without changing release permissions"
     assert.equal(ui.calls.some(c => c.path === '/api/approve'), false);
   } finally { await ui.close(); }
 });
+
+test("failed repair retries its own job without approving or merging the source", async () => {
+  const state:any=fixture();
+  state.jobCards[0].repair={id:'repair-4',state:'failed',error:'Generation timed out',checks:[]};
+  const ui=await open(state);
+  try {
+    ui.button('Repair').click();ui.button('Retry code repair').click();
+    await until(()=>ui.calls.some(c=>c.path==='/api/retry-repair'));
+    assert.deepEqual(ui.calls.find(c=>c.path==='/api/retry-repair')?.body,{repairId:'repair-4'});
+    assert.equal(ui.calls.some(c=>c.path==='/api/approve'),false);
+  } finally {await ui.close();}
+});
