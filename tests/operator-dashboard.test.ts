@@ -51,7 +51,7 @@ async function open(initial = fixture()) {
 test("operator console renders honest empty state and usable local service navigation", async () => {
   const ui = await open(fixture(false));
   try {
-    assert.match(ui.document.body.textContent!, /Your next release starts with a PR/);
+    assert.match(ui.document.getElementById('view-queue')!.textContent!, /No pull requests/);
     assert.equal(ui.document.querySelectorAll(".job").length, 0);
     assert.equal(ui.document.querySelectorAll("#approval-form").length, 0);
     assert.equal(ui.document.getElementById("stat-exposure")?.textContent, "0%");
@@ -127,8 +127,8 @@ test("repair review exposes partial checks honestly and queues feedback for the 
   try {
     ui.button("Repair").click();
     assert.match(ui.document.getElementById("detail-body")!.textContent!, /NOT RUN/);
-    assert.match(ui.document.getElementById("detail-body")!.textContent!, /Source checks are not full application acceptance/);
-    assert.equal(ui.document.querySelector<HTMLAnchorElement>('a[href="https://github.com/owner/bite/pull/5"]')?.textContent, "Review safeguard PR ↗");
+    assert.match(ui.document.getElementById("detail-body")!.textContent!, /Static checks only/);
+    assert.equal(ui.document.querySelector<HTMLAnchorElement>('a[href="https://github.com/owner/bite/pull/5"]')?.textContent, "Review repair PR");
     const textarea = ui.document.querySelector<HTMLTextAreaElement>("#job-instruction")!;
     textarea.value = "Keep the original menu as the fallback";
     textarea.form!.dispatchEvent(new ui.dom.window.Event("submit", { cancelable: true }));
