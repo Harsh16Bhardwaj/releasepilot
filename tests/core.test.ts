@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { command } from "../src/analysis.js";
+import { command, commandFailure } from "../src/analysis.js";
 import { config, repository, codexEnvironment, redact } from "../src/config.js";
 import { Store } from "../src/store.js";
 import { withPercentage } from "../src/flagsmith.js";
@@ -20,6 +20,12 @@ test("repository validation prevents traversal and runtime directory collisions"
     "a\\b",
   ])
     assert.throws(() => repository(value));
+});
+
+test("CLI failures report the structured error instead of echoing repository context", () => {
+  const stderr = 'UNTRUSTED SOURCE: long repository text\nERROR: ' + JSON.stringify({ error: { message: 'Invalid output schema' } });
+  assert.equal(commandFailure(stderr), 'Invalid output schema');
+  assert.equal(commandFailure('ERROR: Authentication unavailable'), 'Authentication unavailable');
 });
 test("Codex inherits OS/auth location but no integration or billing credentials", () => {
   const env = codexEnvironment({
@@ -150,6 +156,7 @@ const analysis = () => ({
   affectedUsers: "Unknown",
   flag: { key: "menu_redesign", fallback: null, readiness: "unknown" },
   releaseNotes: "Page update",
+  monitoring: { availableMetrics: [], missingMetrics: [], summary: "Insufficient source in this isolated validation fixture" },
   stages: [],
   unknowns: ["Fallback"],
   prerequisites: ["Add gating"],

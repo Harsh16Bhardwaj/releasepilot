@@ -7,3 +7,11 @@ Respect sequential sprint gates. Do not mark external integration proofs passed 
 Owner continuation on 26 November authorizes the independent Traffic Lab and metrics work while Docker remains unavailable. Keep comparison simulation explicitly distinct from real Flagsmith rollout evidence; do not mark blocked live gates passed.
 
 Never read credential values into reports or prompts. Use local .env only in integration adapters. No paid services, API billing, paid overages, production mutations, automatic merge or arbitrary repository-code execution. Skills in agent-workspace are product assets; do not install them into the developer's personal skill directory.
+
+Owner continuation on 29 November authorizes automatic reviewable repair branches
+and stacked PRs for missing Flagsmith gating or supported metric instrumentation,
+plus dashboard-driven refinement. This supersedes earlier proposal-only code-change
+restrictions for that dedicated repair worker. It does not authorize automatic PR
+merge or release approval. Restrict writes to the configured supported demo scope,
+anchor to exact source revisions, keep credentials outside model context and do
+not execute arbitrary PR-supplied scripts. Checks must state what actually ran.

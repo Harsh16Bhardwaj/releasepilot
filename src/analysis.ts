@@ -12,6 +12,10 @@ export type Bundle = Awaited<ReturnType<GitHub['bundle']>>;
 export function validateAnalysis(result: any, bundle: Bundle) {
   if (!validate(result)) throw new Error('Invalid analysis schema: ' + JSON.stringify(validate.errors));
   if (result.repository !== bundle.repository || result.pr !== bundle.pr || result.headSha !== bundle.headSha) throw new Error('Analysis revision does not match request');
+  if (result.monitoring?.availableMetrics.some((metric: string) => result.monitoring.missingMetrics.includes(metric)))
+    throw new Error('A metric cannot be both available and missing');
+  if (result.monitoring && ['availableMetrics', 'missingMetrics'].some(key => new Set(result.monitoring[key]).size !== result.monitoring[key].length))
+    throw new Error('Monitoring metric lists must not contain duplicates');
   for (const e of result.evidence) {
     const file = bundle.files.find(x => x.path === e.path)?.head
       ?? (bundle.supportingFiles || []).find(x => x.path === e.path && x.sha === bundle.headSha);
@@ -29,6 +33,21 @@ export function validateAnalysis(result: any, bundle: Bundle) {
   return result;
 }
 
+export function commandFailure(stderr: string) {
+  for (const line of stderr.trim().split(/\r?\n/).reverse()) {
+    const start = line.indexOf('ERROR:');
+    if (start === -1) continue;
+    const message = line.slice(start + 6).trim();
+    try {
+      const parsed = JSON.parse(message);
+      const detail = parsed.error?.message || parsed.message;
+      if (typeof detail === 'string') return redact(detail).slice(0, 1200);
+    } catch { /* plain-text CLI diagnostics are supported too */ }
+    if (message) return redact(message).slice(0, 1200);
+  }
+  return redact(stderr.trim().split(/\r?\n/).slice(-3).join('\n')).slice(-1200);
+}
+
 export async function command(binary: string, args: string[], timeout: number, input?: string) {
   return new Promise<{stdout:string;stderr:string}>((resolve, reject) => {
     const child = spawn(binary, args, { cwd: join(root, 'agent-workspace'), env: codexEnvironment(), shell: false, windowsHide: true, stdio: ['pipe','pipe','pipe'] });
@@ -41,7 +60,7 @@ export async function command(binary: string, args: string[], timeout: number, i
     child.stdout.on('data', c => capture('stdout', c)); child.stderr.on('data', c => capture('stderr', c));
     child.stdin.on('error', () => {});
     child.on('error', e => { clearTimeout(timer); reject(new Error(`Cannot launch Codex: ${e.message}`)); });
-    child.on('close', code => { clearTimeout(timer); if (failure) reject(failure); else if (code !== 0) reject(new Error(`Codex exited ${code}: ${redact(stderr).slice(-2000)}`)); else resolve({stdout,stderr}); });
+    child.on('close', code => { clearTimeout(timer); if (failure) reject(failure); else if (code !== 0) reject(new Error(`Codex exited ${code}: ${commandFailure(stderr)}`)); else resolve({stdout,stderr}); });
     child.stdin.end(input);
   });
 }
