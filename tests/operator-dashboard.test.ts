@@ -89,9 +89,10 @@ test("policy drafts survive refresh and save complete numeric guardrails using s
     state.health.flags.lastSdkUpdate = Date.now() + 1;
     ui.update(state); await ui.refresh();
     assert.equal(ui.document.querySelector<HTMLInputElement>('[name="observeSeconds"]')!.value, "60");
-    const latency = ui.document.querySelector<HTMLInputElement>('[name="metric-p95Latency"]')!;
-    latency.checked = true;
-    latency.dispatchEvent(new ui.dom.window.Event("input", { bubbles: true }));
+    ui.button("Add metric").click();
+    const latency = Array.from(ui.document.querySelectorAll<HTMLSelectElement>('.metric-row select')).at(-1)!;
+    latency.value = "p95Latency";
+    latency.dispatchEvent(new ui.dom.window.Event("change", { bubbles: true }));
     ui.document.getElementById("policy-form")!.dispatchEvent(new ui.dom.window.Event("submit", { bubbles: true, cancelable: true }));
     await until(() => ui.calls.some((c) => c.path === "/api/plan"));
     const call = ui.calls.find((c) => c.path === "/api/plan")!;
@@ -99,6 +100,8 @@ test("policy drafts survive refresh and save complete numeric guardrails using s
     assert.deepEqual(call.body.percentages, [5, 25, 50, 100]);
     assert.equal(call.body.policy.observeSeconds, 60);
     assert.equal(call.body.policy.metrics.p95Latency, true);
+    assert.equal(call.body.policy.metricThresholds.p95Latency, 100);
+    assert.equal(call.body.policy.minTreatmentRequests, 50);
     assert.equal(call.body.policy.maxErrorPercent, 5);
     assert.equal(call.headers["X-Pilot-CSRF"], "unit-test-csrf");
   } finally { await ui.close(); }
@@ -174,4 +177,105 @@ test("failed repair retries its own job without approving or merging the source"
     assert.deepEqual(ui.calls.find(c=>c.path==='/api/retry-repair')?.body,{repairId:'repair-4'});
     assert.equal(ui.calls.some(c=>c.path==='/api/approve'),false);
   } finally {await ui.close();}
+});
+
+test("simulation preset is editable dropdown metrics with independent thresholds, not approval", async () => {
+  const ui = await open();
+  try {
+    ui.button('Policy').click();ui.button('Simulation preset').click();
+    assert.equal(ui.document.querySelector<HTMLInputElement>('[name="percentages"]')?.value, '3, 8, 20, 45, 75, 100');
+    assert.equal(ui.document.querySelector<HTMLInputElement>('[name="minSessions"]')?.value, '8');
+    assert.equal(ui.document.querySelector<HTMLInputElement>('[name="minTreatmentRequests"]')?.value, '8');
+    assert.equal(ui.document.querySelector<HTMLInputElement>('[name="simulationOnly"]')?.checked, true);
+    const rows = Array.from(ui.document.querySelectorAll<HTMLElement>('.metric-row'));
+    assert.deepEqual(rows.map(r => r.querySelector<HTMLSelectElement>('select')!.value), ['engagementRate','avgActiveSeconds']);
+    rows[0].querySelector<HTMLInputElement>('[data-threshold]')!.value='12.5';
+    rows[1].querySelector<HTMLInputElement>('[data-threshold]')!.value='3';
+    ui.document.querySelector<HTMLInputElement>('[name="observeSeconds"]')!.value='45';
+    ui.document.querySelector<HTMLInputElement>('[name="maxWaitSeconds"]')!.value='150';
+    ui.document.getElementById('policy-form')!.dispatchEvent(new ui.dom.window.Event('submit',{cancelable:true}));
+    await until(()=>ui.calls.some(c=>c.path==='/api/plan'));
+    const request=ui.calls.find(c=>c.path==='/api/plan')!.body;
+    assert.equal(request.policy.observeSeconds,45);assert.equal(request.policy.minSessions,8);
+    assert.deepEqual(request.policy.metricThresholds,{engagementRate:12.5,avgActiveSeconds:3});
+    assert.equal(request.policy.metrics.cartRate,false);
+    assert.equal(request.policy.consecutiveWindows,1);assert.equal(request.policy.simulationOnly,true);
+    assert.equal(ui.calls.some(c=>c.path==='/api/approve'),false);
+  }finally{await ui.close();}
+});
+
+test("job details can be edited locally and unexposed jobs archived without PR mutation", async () => {
+  const ui=await open();
+  try{
+    ui.document.querySelector<HTMLInputElement>('#job-label')!.value='Healthy rollout rehearsal';
+    ui.document.querySelector<HTMLTextAreaElement>('#job-note')!.value='Compare engagement against the original.';
+    ui.document.getElementById('job-form')!.dispatchEvent(new ui.dom.window.Event('submit',{cancelable:true}));
+    await until(()=>ui.calls.some(c=>c.path==='/api/note'));
+    assert.deepEqual(ui.calls.find(c=>c.path==='/api/job')!.body,{jobKey:'job-4',label:'Healthy rollout rehearsal'});
+    assert.equal(ui.calls.find(c=>c.path==='/api/note')!.body.instruction,'Compare engagement against the original.');
+    await until(()=>(ui.dom.window as any).__releasePilot.isIdle());
+    ui.button('Archive job').click();
+    await until(()=>ui.calls.some(c=>c.path==='/api/archive'));
+    assert.deepEqual(ui.calls.find(c=>c.path==='/api/archive')!.body,{jobKey:'job-4'});
+    assert.equal(ui.calls.some(c=>/approve|rollback|merge/.test(c.path)),false);
+  }finally{await ui.close();}
+});
+
+test("exposed jobs cannot be archived and incident reports include real measured values", async () => {
+  const state:any=fixture();const release=state.releases[0];
+  release.state='Rolled back';release.stage=2;release.plan.percentages=[3,8,20,45,75,100];
+  release.plan.policy={metrics:{cartRate:false,engagementRate:true,avgActiveSeconds:true},metricThresholds:{engagementRate:15,avgActiveSeconds:2}};
+  release.latestWindow={window:{control:{completed:12,engagementRate:83,avgActiveSeconds:6},treatment:{completed:12,engagementRate:25,avgActiveSeconds:1,requests:60,errors:0},from:Date.now()-45000,to:Date.now()-1000,frozen:true,fresh:true,eligible:true}};
+  state.incidents=[{id:'incident-4',release_id:release.id,reason:'Engagement dropped by 58 percentage points',resolved:1}];
+  const ui=await open(state);
+  try{
+    assert.equal(Array.from(ui.document.querySelectorAll('button')).some(b=>b.textContent==='Archive job'),false);
+    const report=ui.document.querySelector<HTMLAnchorElement>('a[download^="releasepilot-incident"]')!;
+    assert.equal(report.getAttribute('href'),'/api/incidents/incident-4/report');
+    assert.match(ui.document.getElementById('detail-body')!.textContent!,/Engagement rate: original 83.0% · redesign 25.0%/);
+    assert.match(ui.document.getElementById('detail-body')!.textContent!,/Average active time: original 6.0 s · redesign 1.0 s/);
+  }finally{await ui.close();}
+});
+
+test("scenario controls request actual ten requests per second and label enrichment separately", async () => {
+  const ui=await open();
+  try{
+    ui.document.querySelector<HTMLButtonElement>('[data-view="settings"]')!.click();
+    ui.document.querySelector<HTMLSelectElement>('#simulation-scenario')!.value='stage_drop';
+    ui.document.getElementById('simulation-form')!.dispatchEvent(new ui.dom.window.Event('submit',{cancelable:true}));
+    await until(()=>ui.calls.some(c=>c.path==='/api/traffic/start'));
+    const request=ui.calls.find(c=>c.path==='/api/traffic/start')!.body;
+    assert.equal(request.rate,10);assert.equal(request.rateUnit,'requests');
+    assert.equal(request.stageAware,true);assert.equal(request.oversampleTreatment,true);
+    assert.equal(request.mode,'flagsmith');assert.equal(request.scenario,'stage_drop');
+    assert.equal(request.jitter,.15);assert.equal(request.batchSessions,24);
+    assert.match(ui.document.getElementById('simulation-controls')!.textContent!,/does not represent the rollout's visitor share/);
+    assert.equal(ui.calls.some(c=>c.path==='/api/approve'),false);
+  }finally{await ui.close();}
+});
+
+test("archived releases never reappear as fallback job cards",async()=>{
+  const state:any=fixture();state.jobCards[0].archived=true;state.releases[0].state='Archived';
+  const ui=await open(state);
+  try{assert.equal(ui.document.querySelectorAll('.job').length,0);}finally{await ui.close();}
+});
+
+test("deferred progressive job edits a saved draft without inventing a release or approval",async()=>{
+ const state:any=fixture();state.releases=[];
+ state.jobCards[0].policyDraft={percentages:[3,8,20,45,75,100],policy:{observeSeconds:45,maxWaitSeconds:150,minSessions:8,minTreatmentRequests:8,consecutiveWindows:1,simulationOnly:true,metrics:{cartRate:false,engagementRate:true,avgActiveSeconds:true},metricThresholds:{engagementRate:18,avgActiveSeconds:3}}};
+ const ui=await open(state);
+ try{
+  ui.button('Policy').click();
+  assert.match(ui.document.getElementById('detail-body')!.textContent!,/Queued job settings/);
+  assert.equal(ui.document.querySelector<HTMLInputElement>('[name="observeSeconds"]')?.value,'45');
+  assert.equal(ui.document.getElementById('approval-form'),null);
+  const limit=ui.document.querySelector<HTMLInputElement>('.metric-row [data-threshold]')!;limit.value='22';
+  ui.document.getElementById('policy-form')!.dispatchEvent(new ui.dom.window.Event('submit',{cancelable:true}));
+  await until(()=>ui.calls.some(c=>c.path==='/api/job-policy'));
+  const request=ui.calls.find(c=>c.path==='/api/job-policy')!.body;
+  assert.equal(request.jobKey,'job-4');assert.equal(request.id,undefined);
+  assert.deepEqual(request.percentages,[3,8,20,45,75,100]);
+  assert.equal(request.policy.metricThresholds.engagementRate,22);
+  assert.equal(ui.calls.some(c=>c.path==='/api/approve'||c.path==='/api/plan'),false);
+ }finally{await ui.close();}
 });

@@ -20,6 +20,7 @@ let releaseContext: {
   releaseId: string;
   stageId: string;
   build: string;
+  percentage?: number;
 } | null = null;
 let lastSdkUpdate: number | null = null;
 let sdkRefreshFailed = false;
@@ -168,7 +169,8 @@ const server = createServer(async (req, res) => {
           typeof value.stageId !== "string" ||
           !value.stageId.startsWith(value.releaseId + ":") ||
           !/^\d+$/.test(value.stageId.split(":")[1]) ||
-          Object.keys(value).sort().join(",") !== "build,releaseId,stageId")
+          (value.percentage !== undefined && (!Number.isInteger(value.percentage) || value.percentage < 0 || value.percentage > 100)) ||
+          Object.keys(value).sort().join(",") !== (value.percentage === undefined ? "build,releaseId,stageId" : "build,percentage,releaseId,stageId"))
       ) {
         reply(res, 400, {
           error: "Invalid release context or unclean deployment",
@@ -255,6 +257,9 @@ const server = createServer(async (req, res) => {
         lastSdkUpdate,
         sdkRefreshFailed,
         refreshSeconds: config().flagsmith.refreshSeconds,
+        releaseId: releaseContext?.releaseId ?? null,
+        stageId: releaseContext?.stageId ?? null,
+        releasePercentage: releaseContext?.percentage ?? null,
       });
       return;
     }

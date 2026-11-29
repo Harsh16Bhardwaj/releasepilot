@@ -56,7 +56,20 @@
           <div id="watcher-meta" class="watcher-meta"></div><div class="actions"><button id="pause-watcher">Pause</button><button id="resume-watcher">Resume</button><button id="restart-watcher">New session</button></div>
           <div id="connections" class="connection-grid"></div>
         </section>
-        <section class="panel watcher-box"><div class="section-title"><h2>Simulation</h2><span class="badge amber">Test traffic</span></div><p class="muted tiny">Synthetic visitors. Preview traffic is excluded from rollout decisions.</p><div class="actions" style="margin-top:15px"><a class="link-button" href="http://127.0.0.1:3100/lab" target="_blank" rel="noreferrer">Traffic Lab</a><a class="link-button quiet" href="http://127.0.0.1:3100/?preview=original" target="_blank" rel="noreferrer">Original</a><a class="link-button quiet" href="http://127.0.0.1:3100/?preview=redesign" target="_blank" rel="noreferrer">Redesign</a></div></section>
+        <section id="simulation-controls" class="panel watcher-box"><div class="section-title"><h2>Simulation</h2><span class="badge amber">Test traffic</span></div>
+          <p class="muted tiny">Actual app requests, synthetic behavior. The selected scenario stays outside the release evaluator.</p>
+          <form id="simulation-form" class="form-grid">
+            <div class="field full"><label for="simulation-scenario">Scenario</label><select id="simulation-scenario"><option value="healthy">Healthy at every stage</option><option value="stage_drop">Healthy at 3% and 8%, regress at 20%</option></select></div>
+            <div class="field"><label for="simulation-rate">Total request rate</label><input id="simulation-rate" type="number" min="1" max="50" value="10" required><small>Requests per second, including configuration polls</small></div>
+            <div class="field"><label for="simulation-duration">Run limit</label><select id="simulation-duration"><option value="300">5 minutes</option><option value="600">10 minutes</option></select></div>
+            <div class="field"><label for="simulation-jitter">Timing jitter</label><input id="simulation-jitter" type="number" min="0" max="0.25" step="0.01" value="0.15" required><small>0–0.25 variation in request spacing</small></div>
+            <label class="checkbox-label"><input id="simulation-oversample" type="checkbox" checked><span>Over-sample the redesign<small>Simulation only. This does not represent the rollout's visitor share.</small></span></label>
+            <div class="field full"><div class="actions"><button id="start-simulation" class="primary" type="submit">Start simulation</button><button id="stop-simulation" type="button" disabled>Stop</button></div></div>
+          </form>
+          <div id="simulation-progress" class="callout simulation-progress"><p class="muted tiny">No active simulation.</p></div>
+          <p class="muted tiny">One finite cohort batch runs per actual stage, drains, then waits for the controller to change exposure.</p>
+          <div class="actions" style="margin-top:15px"><a class="link-button" href="http://127.0.0.1:3100/lab" target="_blank" rel="noreferrer">Traffic Lab</a><a class="link-button quiet" href="http://127.0.0.1:3100/?preview=original" target="_blank" rel="noreferrer">Original</a><a class="link-button quiet" href="http://127.0.0.1:3100/?preview=redesign" target="_blank" rel="noreferrer">Redesign</a></div>
+        </section>
       </section>
       <footer class="integrity"><span id="last-update">Connecting…</span></footer>
     </div>

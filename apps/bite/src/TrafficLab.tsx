@@ -28,6 +28,9 @@ export function TrafficLab() {
     [sessions, setSessions] = useState(120),
     [seed, setSeed] = useState("42"),
     [busy, setBusy] = useState(false);
+  const [stageAware, setStageAware] = useState(false),
+    [durationSeconds, setDurationSeconds] = useState(300),
+    [jitter, setJitter] = useState(false);
   const selectedRef = useRef("");
   const refreshSequence = useRef(0);
   selectedRef.current = selected;
@@ -101,6 +104,12 @@ export function TrafficLab() {
         rate,
         sessions,
         seed,
+        rateUnit: stageAware ? "requests" : "visits",
+        stageAware,
+        oversampleTreatment: stageAware,
+        durationSeconds,
+        jitter: jitter ? 0.1 : 0,
+        batchSessions: 24,
       });
       setSelected(run.id);
       selectedRef.current = run.id;
@@ -179,7 +188,7 @@ export function TrafficLab() {
             <span>
               All visitors are simulated. Comparison mode previews both pages;
               it does not prove Flagsmith exposure or real human preference.
-              Automated releases are not connected yet.
+              Stage batches use actual SDK assignment and pause arrivals while the controller evaluates.
             </span>
           </div>
         </div>
@@ -237,10 +246,24 @@ export function TrafficLab() {
               </div>
             </div>
             <fieldset disabled={!!status?.active || busy}>
+              <label className="lab-field">
+                Traffic protocol
+                <select value={stageAware ? "staged" : "legacy"} onChange={e => {
+                  const enabled = e.target.value === "staged";
+                  setStageAware(enabled);
+                  if (enabled) { setMode("flagsmith"); setRate(10); setSessions(20000); }
+                  else if (scenario === "stage_drop") setScenario("healthy");
+                }}>
+                  <option value="legacy">Independent visits · original protocol</option>
+                  <option value="staged">Release experiment · 10 total HTTP requests/sec</option>
+                </select>
+              </label>
+              {stageAware && <p className="field-help">24-session batches drain before evaluation. Real SDK identities enrich treatment to about 50% for sample volume; this is deliberately skewed simulated traffic, not the exposed population share.</p>}
               <legend>Visitor behaviour</legend>
               <div className="scenario-options">
                 {[
                   ["healthy", "Healthy redesign", "More visitors add to cart."],
+                  ["stage_drop", "Retention drops at 20%", "Healthy at 3% / 8%; treatment engagement and attention drop at 20% or above."],
                   [
                     "neutral",
                     "No meaningful change",
@@ -261,7 +284,7 @@ export function TrafficLab() {
                       name="scenario"
                       value={value}
                       checked={scenario === value}
-                      onChange={() => setScenario(value)}
+                      onChange={() => { setScenario(value); if (value === "stage_drop") { setStageAware(true); setMode("flagsmith"); setRate(10); setSessions(20000); } }}
                     />
                     <div>
                       <strong>{title}</strong>
@@ -272,7 +295,7 @@ export function TrafficLab() {
               </div>
               <label className="lab-field">
                 Assignment mode
-                <select value={mode} onChange={(e) => setMode(e.target.value)}>
+                <select disabled={stageAware} value={mode} onChange={(e) => setMode(e.target.value)}>
                   <option value="comparison">Comparison preview · 50/50</option>
                   <option value="flagsmith">Actual Flagsmith assignment</option>
                 </select>
@@ -294,7 +317,7 @@ export function TrafficLab() {
                   />
                 </label>
                 <label className="lab-field">
-                  Visits / second
+                  {stageAware ? "Total HTTP requests / second" : "Visits / second"}
                   <input
                     type="number"
                     min={1}
@@ -304,6 +327,14 @@ export function TrafficLab() {
                   />
                 </label>
               </div>
+              {stageAware && <>
+                <label className="lab-field">Experiment duration
+                  <select value={durationSeconds} onChange={e => setDurationSeconds(Number(e.target.value))}>
+                    <option value={300}>5 minutes</option><option value={600}>10 minutes</option>
+                  </select>
+                </label>
+                <label className="lab-field"><span><input type="checkbox" checked={jitter} onChange={e => setJitter(e.target.checked)} /> Seeded request jitter (up to 10% slower; never over the HTTP rate cap)</span></label>
+              </>}
               <label className="lab-field">
                 Repeatable seed
                 <input
@@ -335,6 +366,13 @@ export function TrafficLab() {
             </p>
           </section>
           <div className="lab-results">
+            {progress?.requests !== undefined && <section className="lab-panel" aria-label="Request budget and stage progress">
+              <h2>{progress.phase}</h2>
+              <p>{progress.requests} total HTTP requests · {Number(progress.requestRate || 0).toFixed(1)} average req/sec · cap {progress.targetRequestsPerSecond}/sec</p>
+              <p>Actual exposure {progress.exposure ?? "unknown"}% · {progress.batches || 0} finite batches · {Math.floor(progress.elapsedSeconds || 0)}/{progress.durationSeconds}s</p>
+              <p>{progress.sampling?.label}</p>
+              {run?.error && <p role="alert">{run.error}</p>}
+            </section>}
             <section className="lab-panel">
               <div className="panel-heading">
                 <span className="panel-number">02</span>
@@ -399,6 +437,9 @@ export function TrafficLab() {
                         pct(original?.bounceRatePercent),
                         pct(redesign?.bounceRatePercent),
                       ],
+                      ["Engaged sessions", pct(original?.engagementRatePercent), pct(redesign?.engagementRatePercent)],
+                      ["Average active time", original?.avgActiveSeconds == null ? "— missing telemetry" : `${original.avgActiveSeconds.toFixed(2)} s`, redesign?.avgActiveSeconds == null ? "— missing telemetry" : `${redesign.avgActiveSeconds.toFixed(2)} s`],
+                      ["Active-time coverage", pct(original?.activeTimeCoveragePercent), pct(redesign?.activeTimeCoveragePercent)],
                       [
                         "Server error rate (5xx)",
                         pct(original?.errorRatePercent),

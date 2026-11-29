@@ -75,7 +75,9 @@ export function metrics(data: BiteData, q: MetricQuery, now = Date.now()) {
       `SELECT s.*,
     EXISTS(SELECT 1 FROM events e WHERE e.session_id=s.id AND e.name='add_to_cart') AS cart,
     EXISTS(SELECT 1 FROM events e WHERE e.session_id=s.id AND e.name='checkout_start') AS checkout,
-    EXISTS(SELECT 1 FROM events e WHERE e.session_id=s.id AND e.name IN ('item_click','add_to_cart','checkout_start')) AS engaged
+    EXISTS(SELECT 1 FROM events e WHERE e.session_id=s.id AND e.name IN ('item_click','add_to_cart','checkout_start')) AS engaged,
+    (SELECT MIN(e.created) FROM events e WHERE e.session_id=s.id AND e.name='page_view') AS first_page_at,
+    (SELECT MAX(e.created) FROM events e WHERE e.session_id=s.id AND e.name='active_time') AS last_active_at
     FROM sessions s WHERE ${clause} LIMIT 50001`,
     )
     .all(...params) as any[];
@@ -87,6 +89,9 @@ export function metrics(data: BiteData, q: MetricQuery, now = Date.now()) {
   for (const version of ["original", "redesign"]) {
     const cohort = sessions.filter((s) => s.version === version);
     const finished = cohort.filter((s) => s.completed !== null);
+    // Attention uses persisted server event times, never a client-supplied duration.
+    // Missing heartbeat coverage is not zero seconds of engagement.
+    const timed = finished.filter(s => s.first_page_at !== null && s.last_active_at !== null && s.last_active_at >= s.first_page_at && s.last_active_at <= s.completed);
     // Only completed sessions contribute to frozen request statistics.
     const requests = data.db
       .prepare(
@@ -111,6 +116,12 @@ export function metrics(data: BiteData, q: MetricQuery, now = Date.now()) {
         finished.filter((s) => !s.engaged).length,
         finished.length,
       ),
+      engagementRatePercent: percent(finished.filter(s => s.engaged).length, finished.length),
+      activeTimeSessions: timed.length,
+      activeTimeCoveragePercent: percent(timed.length, finished.length),
+      avgActiveSeconds: finished.length > 0 && timed.length === finished.length
+        ? timed.reduce((sum, s) => sum + (s.last_active_at - s.first_page_at) / 1000, 0) / timed.length
+        : null,
       requests: requests.length,
       errors: requests.filter((r) => r.status >= 500).length,
       errorRatePercent: percent(

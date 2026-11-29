@@ -9,6 +9,12 @@ const { values } = parseArgs({
     rate: { type: "string", default: "5" },
     mode: { type: "string", default: "comparison" },
     url: { type: "string", default: "http://127.0.0.1:3100" },
+    "rate-unit": { type: "string", default: "visits" },
+    "stage-aware": { type: "boolean", default: false },
+    "oversample-treatment": { type: "boolean", default: false },
+    duration: { type: "string", default: "300" },
+    jitter: { type: "string", default: "0" },
+    "batch-sessions": { type: "string", default: "24" },
   },
 });
 try {
@@ -19,6 +25,12 @@ try {
     sessions: Number(values.sessions),
     rate: Number(values.rate),
     mode: values.mode,
+    rateUnit: values["rate-unit"],
+    stageAware: values["stage-aware"],
+    oversampleTreatment: values["oversample-treatment"],
+    durationSeconds: Number(values.duration),
+    jitter: Number(values.jitter),
+    batchSessions: Number(values["batch-sessions"]),
   });
   const abort = new AbortController();
   process.once("SIGINT", () => abort.abort());

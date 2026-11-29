@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
-export type Scenario = "healthy" | "neutral" | "degraded";
+export type Scenario = "healthy" | "neutral" | "degraded" | "stage_drop";
 export interface TrafficOptions {
   baseUrl: string;
   scenario: Scenario;
@@ -9,6 +9,12 @@ export interface TrafficOptions {
   sessions: number;
   rate: number;
   mode: "comparison" | "flagsmith";
+  rateUnit?: "visits" | "requests";
+  stageAware?: boolean;
+  oversampleTreatment?: boolean;
+  durationSeconds?: number;
+  jitter?: number;
+  batchSessions?: number;
 }
 export function validateOptions(input: any): TrafficOptions {
   const value = {
@@ -18,6 +24,12 @@ export function validateOptions(input: any): TrafficOptions {
     sessions: 120,
     rate: 5,
     mode: "comparison",
+    rateUnit: "visits",
+    stageAware: false,
+    oversampleTreatment: false,
+    durationSeconds: 300,
+    jitter: 0,
+    batchSessions: 24,
     ...input,
   };
   const url = new URL(value.baseUrl);
@@ -32,7 +44,7 @@ export function validateOptions(input: any): TrafficOptions {
   )
     throw new Error("Traffic target must be a local HTTP origin");
   if (
-    !["healthy", "neutral", "degraded"].includes(value.scenario) ||
+    !["healthy", "neutral", "degraded", "stage_drop"].includes(value.scenario) ||
     !["comparison", "flagsmith"].includes(value.mode)
   )
     throw new Error("Invalid scenario or assignment mode");
@@ -47,6 +59,13 @@ export function validateOptions(input: any): TrafficOptions {
     throw new Error("Choose 1–20000 sessions and 1–50 visits per second");
   if (typeof value.seed !== "string" || !value.seed || value.seed.length > 100)
     throw new Error("Seed must contain 1–100 characters");
+  if (!["visits", "requests"].includes(value.rateUnit) || typeof value.stageAware !== "boolean" || typeof value.oversampleTreatment !== "boolean"
+    || !Number.isInteger(value.durationSeconds) || value.durationSeconds < 60 || value.durationSeconds > 3600
+    || !Number.isFinite(value.jitter) || value.jitter < 0 || value.jitter > 0.25
+    || !Number.isInteger(value.batchSessions) || value.batchSessions < 16 || value.batchSessions > 40)
+    throw new Error("Invalid request-budget, duration, jitter or finite-batch settings");
+  if ((value.stageAware || value.oversampleTreatment || value.scenario === "stage_drop") && (value.mode !== "flagsmith" || value.rateUnit !== "requests"))
+    throw new Error("Stage-aware/sampled traffic requires actual Flagsmith assignment and a total HTTP request budget");
   return { ...value, baseUrl: url.origin };
 }
 const sample = (seed: string, index: number, label: string) =>
@@ -94,6 +113,17 @@ export interface TrafficProgress {
   failed: number;
   original: number;
   redesign: number;
+  requests?: number;
+  requestRate?: number;
+  targetRequestsPerSecond?: number;
+  requestBudget?: number;
+  elapsedSeconds?: number;
+  durationSeconds?: number;
+  phase?: string;
+  exposure?: number | null;
+  stageId?: string | null;
+  batches?: number;
+  sampling?: { skewed: boolean; label: string; identityEvaluations: number; assignmentMismatches: number; targetTreatmentShare: number | null };
 }
 export async function runTraffic(
   options: TrafficOptions,
@@ -101,6 +131,10 @@ export async function runTraffic(
   signal: AbortSignal,
   onProgress: (p: TrafficProgress) => void,
 ) {
+  if (options.rateUnit === "requests") {
+    const { runBudgetedTraffic } = await import("./staged.js");
+    return runBudgetedTraffic(options, runId, signal, onProgress);
+  }
   const p: TrafficProgress = {
     attempted: 0,
     completed: 0,

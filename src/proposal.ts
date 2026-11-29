@@ -1,5 +1,6 @@
 import { ControllerStore, type Plan } from "./controller.js";
 import { redact } from "./config.js";
+import type { PolicyInput } from "./policy.js";
 
 interface ValidatedProposalAnalysis {
   repository: string;
@@ -15,12 +16,17 @@ export function proposeFromAnalysis(
   repo: string,
   environment: string,
   analysis: ValidatedProposalAnalysis,
+  preset?: { percentages: number[]; policy: PolicyInput },
 ) {
   const revision = {
     repository: repo,
     pr: analysis.pr,
     head: analysis.headSha,
   };
+  if(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_plan_drafts'").get()){
+    const row=store.db.prepare('SELECT body FROM operator_plan_drafts WHERE job_key=?').get(`${repo}:${analysis.pr}:${analysis.headSha}`) as {body:string}|undefined;
+    if(row){const draft=JSON.parse(row.body);preset={percentages:draft.percentages,policy:draft.policy};}
+  }
   if (
     analysis.classification !== "progressive_rollout" ||
     analysis.flag.key !== "menu_redesign" ||
@@ -56,10 +62,12 @@ export function proposeFromAnalysis(
       head: analysis.headSha,
       environment,
       flag: "menu_redesign",
-      percentages: analysis.stages.map((s) => s.percentage),
+      percentages:
+        preset?.percentages || analysis.stages.map((s) => s.percentage),
+      ...(preset ? { policy: preset.policy } : {}),
     };
     const active = releases.find(
-      (r) => !["Completed", "Rolled back"].includes(r.state),
+      (r) => !["Completed", "Rolled back", "Archived"].includes(r.state),
     );
     if (active) {
       if (
@@ -91,4 +99,10 @@ export function proposeFromAnalysis(
     store.audit("", "proposal_failed", { ...revision, reason });
     return { status: "failed" as const, reason };
   }
+}
+export function materializePendingProposal(store:ControllerStore,repo:string,environment:string,preset?:{percentages:number[];policy:PolicyInput}){
+ const releases=store.all();if(releases.some(r=>r.plan.environment===environment&&!['Completed','Rolled back','Archived'].includes(r.state)))return null;
+ const jobs=store.db.prepare("SELECT i.key,i.body FROM ingestion i LEFT JOIN operator_jobs j ON j.job_key=i.key WHERE instr(i.key,?)=1 AND i.state='completed' AND COALESCE(j.archived,0)=0 ORDER BY i.rowid").all(repo+':') as any[];
+ for(const job of jobs){const detail=JSON.parse(job.body);if(detail.result?.classification!=='progressive_rollout'||detail.result?.flag?.key!=='menu_redesign'||releases.some(r=>r.plan.repo===repo&&r.plan.pr===detail.pr&&r.plan.head===detail.head))continue;const proposed=proposeFromAnalysis(store,repo,environment,detail.result,preset);if(proposed.status==='created')return proposed;}
+ return null;
 }

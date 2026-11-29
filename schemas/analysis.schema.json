@@ -11,11 +11,11 @@
     "flag":{"type":"object","additionalProperties":false,"required":["key","fallback","readiness"],"properties":{"key":{"type":["string","null"]},"fallback":{"type":["string","null"]},"readiness":{"type":"string","enum":["detected","missing","unknown","not_needed"]}}},
     "releaseNotes":{"type":"string"},
     "monitoring":{"type":"object","additionalProperties":false,"required":["availableMetrics","missingMetrics","summary"],"properties":{
-      "availableMetrics":{"type":"array","items":{"type":"string","enum":["cartRate","checkoutRate","bounceRate","p95Latency","errorRate"]}},
-      "missingMetrics":{"type":"array","items":{"type":"string","enum":["cartRate","checkoutRate","bounceRate","p95Latency","errorRate"]}},
+      "availableMetrics":{"type":"array","items":{"type":"string","enum":["cartRate","checkoutRate","bounceRate","p95Latency","errorRate","engagementRate","avgActiveSeconds"]}},
+      "missingMetrics":{"type":"array","items":{"type":"string","enum":["cartRate","checkoutRate","bounceRate","p95Latency","errorRate","engagementRate","avgActiveSeconds"]}},
       "summary":{"type":"string"}
     }},
-    "stages":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["percentage","observeSeconds","minSessions","maxWaitSeconds"],"properties":{"percentage":{"type":"number","exclusiveMinimum":0,"maximum":100},"observeSeconds":{"type":"integer","minimum":30},"minSessions":{"type":"integer","minimum":50},"maxWaitSeconds":{"type":"integer","minimum":30,"maximum":120}}}},
+    "stages":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["percentage","observeSeconds","minSessions","maxWaitSeconds"],"properties":{"percentage":{"type":"number","exclusiveMinimum":0,"maximum":100},"observeSeconds":{"type":"integer","minimum":30},"minSessions":{"type":"integer","minimum":1},"maxWaitSeconds":{"type":"integer","minimum":30,"maximum":120}}}},
     "unknowns":{"type":"array","items":{"type":"string"}}, "prerequisites":{"type":"array","items":{"type":"string"}}
   }
 }

@@ -3,6 +3,8 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { repository } from "./config.js";
+import { redact } from "./config.js";
+import { incidentReport } from "./incident-report.js";
 import {
   normalizePolicy,
   type PolicyInput,
@@ -20,7 +22,9 @@ export type State =
   | "Held"
   | "Rolling back"
   | "Rolled back"
-  | "Rollback failed";
+  | "Rollback failed"
+  | "Archived";
+// Archived is an explicit local cancellation for never-exposed proposals.
 export interface Plan {
   repo: string;
   pr: number;
@@ -54,12 +58,15 @@ export interface Window {
   frozen: boolean;
   fresh: boolean;
   eligible: boolean;
+  simulatedOnly?: boolean;
   control: {
     completed: number;
     cartRate: number | null;
     checkoutRate?: number | null;
     bounceRate?: number | null;
     p95Latency?: number | null;
+    engagementRate?: number | null;
+    avgActiveSeconds?: number | null;
   };
   treatment: {
     completed: number;
@@ -69,6 +76,8 @@ export interface Window {
     checkoutRate?: number | null;
     bounceRate?: number | null;
     p95Latency?: number | null;
+    engagementRate?: number | null;
+    avgActiveSeconds?: number | null;
   };
 }
 export interface Deployment {
@@ -86,7 +95,12 @@ export interface Adapter {
   write(value: unknown): Promise<void>;
   propagated(percentage: number | null): Promise<boolean>;
   context(
-    value: { releaseId: string; stageId: string; build: string } | null,
+    value: {
+      releaseId: string;
+      stageId: string;
+      build: string;
+      percentage?: number;
+    } | null,
   ): Promise<void>;
   deployment(plan: Plan): Promise<Deployment>;
   baseline(build: string, now: number, policy?: RolloutPolicy): Promise<Window>;
@@ -101,7 +115,9 @@ function validMetrics(cohort: Window["control"], policy: RolloutPolicy) {
       (typeof (cohort as any)[metric] === "number" &&
         Number.isFinite((cohort as any)[metric]) &&
         (cohort as any)[metric] >= 0 &&
-        (metric === "p95Latency" || (cohort as any)[metric] <= 100)),
+        (metric === "p95Latency" ||
+          metric === "avgActiveSeconds" ||
+          (cohort as any)[metric] <= 100)),
   );
 }
 export function validatePlan(p: Plan) {
@@ -146,6 +162,47 @@ export function approvalScope(r: Release) {
     )
     .digest("hex");
 }
+function previousPolicyScope(r: Release) {
+  if (
+    !r.plan.policy ||
+    Object.hasOwn(r.plan.policy, "metricThresholds") ||
+    Object.hasOwn(r.plan.policy, "simulationOnly")
+  )
+    return null;
+  const p = normalizePolicy(r.plan.policy),
+    oldPolicy = {
+      observeSeconds: p.observeSeconds,
+      maxWaitSeconds: p.maxWaitSeconds,
+      minSessions: p.minSessions,
+      minTreatmentRequests: p.minTreatmentRequests,
+      productDropPoints: p.productDropPoints,
+      consecutiveWindows: p.consecutiveWindows,
+      maxErrorPercent: p.maxErrorPercent,
+      latencyIncreaseMs: p.latencyIncreaseMs,
+      metrics: {
+        cartRate: p.metrics.cartRate,
+        checkoutRate: p.metrics.checkoutRate,
+        bounceRate: p.metrics.bounceRate,
+        p95Latency: p.metrics.p95Latency,
+      },
+    };
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        {
+          repo: r.plan.repo,
+          pr: r.plan.pr,
+          head: r.plan.head,
+          environment: r.plan.environment,
+          flag: r.plan.flag,
+          percentages: r.plan.percentages,
+          policy: oldPolicy,
+        },
+        r.version,
+      ]),
+    )
+    .digest("hex");
+}
 export class ControllerStore {
   readonly db: DatabaseSync;
   readonly owner = randomUUID();
@@ -160,10 +217,12 @@ export class ControllerStore {
       CREATE TABLE IF NOT EXISTS intents(id TEXT PRIMARY KEY,release_id TEXT,kind TEXT,before_body TEXT,after_body TEXT,state TEXT,attempts INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS audit(sequence INTEGER PRIMARY KEY AUTOINCREMENT,release_id TEXT,at INTEGER,kind TEXT,body TEXT);
       CREATE TABLE IF NOT EXISTS incidents(id TEXT PRIMARY KEY,release_id TEXT,reason TEXT,resolved INTEGER DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS incident_reports(id TEXT PRIMARY KEY,body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS environment_locks(environment TEXT PRIMARY KEY,owner TEXT,pid INTEGER);
       CREATE TABLE IF NOT EXISTS ingestion(key TEXT PRIMARY KEY,body TEXT,state TEXT,attempts INTEGER DEFAULT 0);
       CREATE TABLE IF NOT EXISTS cursors(key TEXT PRIMARY KEY,body TEXT);
-      INSERT OR IGNORE INTO controller_migrations VALUES(1);`);
+      INSERT OR IGNORE INTO controller_migrations VALUES(1);
+      INSERT OR IGNORE INTO controller_migrations VALUES(2);`);
   }
   transaction<T>(fn: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
@@ -224,6 +283,17 @@ export class ControllerStore {
       stage: r.stage,
     });
   }
+  incidentRecovery(id: string, state: string, detail: string) {
+    const row = this.db
+      .prepare("SELECT body FROM incident_reports WHERE id=?")
+      .get(id) as { body: string } | undefined;
+    if (!row) return;
+    const report = JSON.parse(row.body);
+    report.recovery = { state, detail: redact(detail), at: Date.now() };
+    this.db
+      .prepare("UPDATE incident_reports SET body=? WHERE id=?")
+      .run(JSON.stringify(report), id);
+  }
   get(id: string): Release {
     const row = this.db
       .prepare("SELECT body FROM releases WHERE id=?")
@@ -249,7 +319,9 @@ export class ControllerStore {
             .digest("hex")
         : null;
     return (
-      (a?.scope === approvalScope(r) || a?.scope === legacyScope) &&
+      (a?.scope === approvalScope(r) ||
+        a?.scope === legacyScope ||
+        a?.scope === previousPolicyScope(r)) &&
       a?.[kind] === 1
     );
   }
@@ -263,7 +335,7 @@ export class ControllerStore {
         this.all().some(
           (r) =>
             r.plan.environment === plan.environment &&
-            !["Completed", "Rolled back"].includes(r.state),
+            !["Completed", "Rolled back", "Archived"].includes(r.state),
         )
       )
         throw Error("Environment already has an active release");
@@ -334,7 +406,11 @@ export class ControllerStore {
   recover(environment?: string) {
     for (const r of this.all()) {
       if (environment && r.plan.environment !== environment) continue;
-      if (["Completed", "Rolled back", "Awaiting approval"].includes(r.state))
+      if (
+        ["Completed", "Rolled back", "Awaiting approval", "Archived"].includes(
+          r.state,
+        )
+      )
         continue;
       r.state = "Held";
       r.reason =
@@ -369,6 +445,7 @@ export function evaluate(
     w.build !== r.build ||
     !w.eligible ||
     !w.fresh ||
+    (policy.simulationOnly && w.simulatedOnly !== true) ||
     w.from < r.windowEnd ||
     w.to <= w.from ||
     w.to > now
@@ -404,9 +481,7 @@ export function evaluate(
       metric === "bounceRate" || metric === "p95Latency" ? t - c : c - t;
     if (
       loss >=
-      (metric === "p95Latency"
-        ? policy.latencyIncreaseMs
-        : policy.productDropPoints)
+      policy.metricThresholds[metric as keyof RolloutPolicy["metricThresholds"]]
     )
       return "product";
   }
@@ -456,6 +531,7 @@ export class Controller {
           this.store.db
             .prepare("UPDATE incidents SET resolved=1 WHERE release_id=?")
             .run(id);
+          for(const incident of this.store.db.prepare('SELECT id FROM incidents WHERE release_id=?').all(id) as {id:string}[])this.store.incidentRecovery(incident.id,'verified','Operator verified interrupted restoration');
           this.store.save(r, "reconciliation_review");
           return;
         }
@@ -539,7 +615,7 @@ export class Controller {
     }
     throw Error("Mutation failed after three attempts");
   }
-  async rollback(r: Release, reason: string) {
+  async rollback(r: Release, reason: string, window?: Window) {
     if (
       !this.store.owns(r.plan.environment) ||
       r.stage < 0 ||
@@ -550,7 +626,15 @@ export class Controller {
     this.store.db
       .prepare("INSERT INTO incidents VALUES(?,?,?,0)")
       .run(incident, r.id, reason);
+    this.store.db
+      .prepare("INSERT INTO incident_reports VALUES(?,?)")
+      .run(incident, redact(JSON.stringify(incidentReport(r, reason, window))));
     if (!this.store.authorized(r, "rollback")) {
+      this.store.incidentRecovery(
+        incident,
+        "held",
+        "Human rollback permission is missing",
+      );
       this.hold(r, "Breach detected; rollback permission missing");
       return;
     }
@@ -566,15 +650,18 @@ export class Controller {
       r.reason = "Captured configuration and application context restored";
       this.store.save(r);
       this.store.db
-        .prepare("UPDATE incidents SET resolved=1 WHERE id=?")
-        .run(incident);
+        .prepare("UPDATE incidents SET resolved=1 WHERE release_id=?")
+        .run(r.id);
+      for(const prior of this.store.db.prepare('SELECT id FROM incidents WHERE release_id=?').all(r.id) as {id:string}[])this.store.incidentRecovery(prior.id,'verified',r.reason);
     } catch (e) {
       r.state = "Rollback failed";
       r.reason = String(e);
       this.store.save(r);
+      this.store.incidentRecovery(incident, "failed", r.reason);
     }
   }
-  async tick(id: string, now = Date.now()) {
+  async tick(id: string, at?: number) {
+    const now = at ?? Date.now();
     if (this.busy) return;
     this.busy = true;
     try {
@@ -586,6 +673,7 @@ export class Controller {
         this.hold(r, "Approval stale or missing");
         return;
       }
+      if(r.state==='Observing'&&now-r.windowEnd<normalizePolicy(r.plan.policy).observeSeconds*1000+1000)return;
       const d = await this.adapter.deployment(r.plan);
       if (d.head !== r.plan.head) {
         this.hold(r, "PR head changed; fresh analysis and approval required");
@@ -607,11 +695,6 @@ export class Controller {
           this.hold(r, "External flag drift detected");
           return;
         }
-        if (
-          now - r.windowEnd <
-          normalizePolicy(r.plan.policy).observeSeconds * 1000 + 1000
-        )
-          return;
         const w = await this.adapter.window(r, r.windowEnd, now - 1000);
         const result = evaluate(r, w, now);
         this.store.audit(r.id, "evaluation", { window: w, result });
@@ -626,7 +709,7 @@ export class Controller {
           result === "technical" ||
           r.breaches >= normalizePolicy(r.plan.policy).consecutiveWindows
         ) {
-          await this.rollback(r, result + " breach");
+          await this.rollback(r, result + " breach", w);
           return;
         }
         if (result === "product") {
@@ -663,6 +746,8 @@ export class Controller {
           !r.baseline.frozen ||
           !r.baseline.fresh ||
           !r.baseline.eligible ||
+          (normalizePolicy(r.plan.policy).simulationOnly &&
+            r.baseline.simulatedOnly !== true) ||
           r.baseline.control.completed <
             normalizePolicy(r.plan.policy).minSessions ||
           !validMetrics(r.baseline.control, normalizePolicy(r.plan.policy)) ||
@@ -694,9 +779,11 @@ export class Controller {
         releaseId: r.id,
         stageId: `${r.id}:${r.stage}`,
         build: d.commit,
+        percentage: r.plan.percentages[r.stage],
       });
-      r.started = now;
-      r.windowEnd = now;
+      const observationStart = at === undefined ? Date.now() : now;
+      r.started = observationStart;
+      r.windowEnd = observationStart;
       r.breaches = 0;
       r.state = "Observing";
       r.reason = "SDK propagation verified; collecting complete sessions";

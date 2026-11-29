@@ -112,6 +112,8 @@ export function validateRepairPatch(value: unknown, request: RepairRequest, file
     bounceRate: /bounceRate/.test(metrics) && /engaged/.test(metrics),
     errorRate: /requests/.test(data) && /500/.test(metrics) && /(?:recordRequest|INSERT INTO requests)/.test(backend) && /["']finish["']/.test(backend),
     p95Latency: /p95/i.test(metrics) && /duration/.test(data) && /(?:recordRequest|INSERT INTO requests)/.test(backend) && /["']finish["']/.test(backend),
+    engagementRate: /engaged/.test(metrics) && /engagementRatePercent/.test(metrics),
+    avgActiveSeconds: /active_time/.test(metrics) && /avgActiveSeconds/.test(metrics),
   };
   const aliases: Record<string, string> = { cart: "cartRate", checkout: "checkoutRate", bounce: "bounceRate", errors: "errorRate", latency: "p95Latency" };
   const missing = selected.filter(key => !coverage[aliases[key] || key]);
@@ -178,7 +180,7 @@ export class RepairWorker {
     if (request.bundle.repository !== this.repo || !Number.isSafeInteger(request.bundle.pr) || !/^[a-f0-9]{40}$/.test(request.bundle.headSha)) throw Error("Repair repository/revision mismatch");
     if (typeof request.feedback !== "undefined" && (typeof request.feedback !== "string" || request.feedback.length > 5000)) throw Error("Repair feedback must be <=5000 characters");
     const selected = Array.isArray(request.metrics) ? request.metrics : request.metrics?.selected;
-    if (!Array.isArray(selected) || selected.length > 10 || selected.some(m => !["cartRate", "checkoutRate", "bounceRate", "errorRate", "p95Latency", "cart", "checkout", "bounce", "errors", "latency"].includes(m))) throw Error("Unsupported repair metric");
+    if (!Array.isArray(selected) || selected.length > 10 || selected.some(m => !["cartRate", "checkoutRate", "bounceRate", "errorRate", "p95Latency", "engagementRate", "avgActiveSeconds", "cart", "checkout", "bounce", "errors", "latency"].includes(m))) throw Error("Unsupported repair metric");
     const id = hash(JSON.stringify([this.repo, request.bundle.pr, request.bundle.headSha, [...selected].sort(), request.feedback || ""])).slice(0, 32);
     const now = this.now();
     this.db.prepare("INSERT OR IGNORE INTO repair_jobs(id,repo,pr,head,state,attempts,created,updated,request,summary) VALUES(?,?,?,?,'queued',0,?,?,?,?)")

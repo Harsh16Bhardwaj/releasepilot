@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { root } from "../config.js";
+import { root, redact } from "../config.js";
 import {
   runTraffic,
   validateOptions,
@@ -99,6 +99,7 @@ const server = createServer(async (req, res) => {
         status: "running",
         startedAt: Date.now(),
         finishedAt: null as number | null,
+        error: null as string | null,
         progress: {
           attempted: 0,
           completed: 0,
@@ -106,6 +107,10 @@ const server = createServer(async (req, res) => {
           original: 0,
           redesign: 0,
         },
+        label: options.oversampleTreatment
+          ? "SIMULATED, COHORT-ENRICHED SDK identities; sample mix is not population exposure"
+          : "SIMULATED visitors; not human preference evidence",
+        sampling: { skewed: options.oversampleTreatment, method: options.oversampleTreatment ? "local-sdk-identity-selection" : "natural-assignment", previewSubstitution: options.mode === "comparison" },
       };
       const abort = new AbortController();
       save(run);
@@ -127,8 +132,9 @@ const server = createServer(async (req, res) => {
               ? "completed_with_errors"
               : "completed";
         })
-        .catch(() => {
-          run.status = "failed";
+        .catch((error) => {
+          run.status = abort.signal.aborted ? "stopped" : "failed";
+          run.error = abort.signal.aborted ? null : redact(error instanceof Error ? error.message : "Traffic generation failed");
         })
         .finally(() => {
           run.finishedAt = Date.now();

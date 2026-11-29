@@ -26,8 +26,9 @@ update(join(root, ".env"), {
   BITE_DEPLOYMENT_URL: "http://127.0.0.1:3100",
   METRICS_URL: "http://127.0.0.1:3100/api/metrics",
 });
-for (const [folder, port] of [["bite", "3100"], ["bite-redesign", "3102"]]) {
+for (const [folder, port] of [["bite", "3100"], ["bite-redesign", "3102"], ["bite-healthy", "3102"], ["bite-retention-drop", "3103"]]) {
   const location = join(root, "demo-workspaces", folder);
+  if(!existsSync(location) && ["bite-healthy","bite-retention-drop"].includes(folder))continue;
   if (!existsSync(join(location, "DEMO-MANIFEST.json"))) throw Error("Missing isolated demo worktree");
   update(join(location, ".env"), {
     BITE_PORT: port,

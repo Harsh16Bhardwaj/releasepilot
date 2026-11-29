@@ -12,6 +12,7 @@
     "demo:publish": "tsx scripts/publish-demo.ts",
     "demo:up": "tsx scripts/demo-up.ts",
     "demo:repair-rehearsal": "tsx scripts/repair-rehearsal.ts",
+    "demo:cases": "tsx scripts/prepare-two-cases.ts",
     "traffic": "tsx src/traffic/cli.ts",
     "traffic:server": "tsx src/traffic/server.ts",
     "traffic:verify": "tsx scripts/verify-traffic.ts",

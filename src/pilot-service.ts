@@ -15,14 +15,19 @@ import { root, redact, type Config } from "./config.js";
 import { GitHub } from "./github.js";
 import { Store } from "./store.js";
 import { analyze } from "./analysis.js";
-import { proposeFromAnalysis } from "./proposal.js";
+import { proposeFromAnalysis,materializePendingProposal as materializeReadyProposal } from "./proposal.js";
 import { RepairWorker, REPAIR_PREFIX } from "./repair-worker.js";
 import {
   selectedMetrics,
   repairNeeded,
   refinementAllowed,
 } from "./repair-selection.js";
-import { normalizePolicy, policyDefaults, policySchema } from "./policy.js";
+import {
+  normalizePolicy,
+  policyDefaults,
+  policySchema,
+  demoPreset,
+} from "./policy.js";
 import {
   initializeFeedback,
   feedbackRows,
@@ -30,6 +35,8 @@ import {
   updateWatcher,
   watcherActive,
   retryAnalysis,
+  editJob,
+  saveJobPolicy,jobPolicyDraft,
 } from "./operator-state.js";
 import { foundationGate, recordBundleProof, withFoundation } from "./gate.js";
 import {
@@ -96,10 +103,20 @@ export async function startPilot(
       .prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
       .run(watcherKey, JSON.stringify(watcher));
   saveWatcher();
+  const presetKey = "proposal-preset:" + repo;
+  let proposalPreset =
+    (
+      store.db
+        .prepare("SELECT body FROM cursors WHERE key=?")
+        .get(presetKey) as { body: string } | undefined
+    )?.body === "demo"
+      ? "demo"
+      : "general";
   let repairing = false,
     drainingFeedback = false;
   function repairPolicy(pr: number, head: string) {
     return normalizePolicy(
+      jobPolicyDraft(store,`${repo}:${pr}:${head}`)?.policy||
       store
         .all()
         .find(
@@ -277,12 +294,18 @@ export async function startPilot(
       frozen: value.frozen,
       fresh: !value.freshness.stale,
       eligible: value.quality.rolloutEligible,
+      simulatedOnly:
+        value.quality.simulatedSessions > 0 &&
+        value.quality.simulatedSessions ===
+          value.cohorts.original.sessions + value.cohorts.redesign.sessions,
       control: {
         completed: value.cohorts.original.completed,
         cartRate: value.cohorts.original.cartRatePercent,
         checkoutRate: value.cohorts.original.checkoutRatePercent,
         bounceRate: value.cohorts.original.bounceRatePercent,
         p95Latency: value.cohorts.original.p95Ms,
+        engagementRate: value.cohorts.original.engagementRatePercent,
+        avgActiveSeconds: value.cohorts.original.avgActiveSeconds,
       },
       treatment: {
         completed: value.cohorts.redesign.completed,
@@ -292,6 +315,8 @@ export async function startPilot(
         checkoutRate: value.cohorts.redesign.checkoutRatePercent,
         bounceRate: value.cohorts.redesign.bounceRatePercent,
         p95Latency: value.cohorts.redesign.p95Ms,
+        engagementRate: value.cohorts.redesign.engagementRatePercent,
+        avgActiveSeconds: value.cohorts.redesign.avgActiveSeconds,
       },
     };
   }
@@ -347,7 +372,7 @@ export async function startPilot(
         p === null
           ? Number(
               (
-                store.all().find((r) => r.state === "Rolling back")
+                store.all().find((r) => r.plan.repo===repo&&r.plan.environment===environmentId&&['Rolling back','Rollback failed','Held'].includes(r.state)&&r.original!==null)
                   ?.original as any
               )?.[0]?.conditions?.[0]?.value,
             )
@@ -471,7 +496,7 @@ export async function startPilot(
     if (analyzing || stopped) return;
     const job = store.db
       .prepare(
-        "SELECT * FROM ingestion WHERE instr(key,?)=1 AND state IN ('pending','failed') AND attempts<3 AND COALESCE(json_extract(body,'$.retryAt'),0)<=? ORDER BY rowid LIMIT 1",
+        "SELECT * FROM ingestion WHERE instr(key,?)=1 AND state IN ('pending','failed') AND attempts<3 AND COALESCE(json_extract(body,'$.retryAt'),0)<=? AND key NOT IN (SELECT job_key FROM operator_jobs WHERE archived=1) ORDER BY json_extract(body,'$.pr'), rowid DESC LIMIT 1",
       )
       .get(repo + ":", Date.now()) as any;
     if (!job) return;
@@ -486,6 +511,23 @@ export async function startPilot(
       const bundle = await github.bundle(detail.pr);
       if (bundle.headSha !== detail.head)
         throw Error("PR revision changed before analysis");
+      const draft=jobPolicyDraft(store,job.key);
+      const scanPolicy =
+        draft?.policy?normalizePolicy(draft.policy):proposalPreset === "demo"
+          ? demoPreset.policy
+          : repairPolicy(detail.pr, detail.head);
+      Object.assign(bundle.policy, {
+        ...(draft?{stages:draft.percentages}:(proposalPreset === "demo"
+          ? { stages: demoPreset.percentages }
+          : {})),
+        observeSeconds: scanPolicy.observeSeconds,
+        maxWaitSeconds: scanPolicy.maxWaitSeconds,
+        minSessions: scanPolicy.minSessions,
+        minTreatmentRequests: scanPolicy.minTreatmentRequests,
+        simulationOnly: scanPolicy.simulationOnly,
+        selectedMetrics: selectedMetrics(scanPolicy),
+        metricThresholds: scanPolicy.metricThresholds,
+      });
       recordBundleProof(analysisStore, bundle);
       const result = await analyze(bundle, cfg, analysisStore);
       store.db
@@ -498,8 +540,15 @@ export async function startPilot(
       });
       // Local proposal creation has no permission/write authority. Its failures
       // are audited separately and must not turn validated analysis into failure.
-      proposeFromAnalysis(store, repo, environmentId, result);
-      if (
+      const archived=store.db.prepare('SELECT 1 FROM operator_jobs WHERE job_key=? AND archived=1').get(job.key);
+      if(!archived)proposeFromAnalysis(
+        store,
+        repo,
+        environmentId,
+        result,
+        proposalPreset === "demo" ? demoPreset : undefined,
+      );
+      if (!archived&&
         repairNeeded(
           result,
           selectedMetrics(repairPolicy(detail.pr, detail.head)),
@@ -539,6 +588,7 @@ export async function startPilot(
     .prepare("UPDATE ingestion SET state='failed' WHERE state='analyzing'")
     .run();
   const clients = new Set<import("node:http").ServerResponse>();
+  function materializePendingProposal(){return materializeReadyProposal(store,repo,environmentId,proposalPreset==='demo'?demoPreset:undefined);}
   async function drainFeedback() {
     if (drainingFeedback || stopped) return;
     const request = feedbackRows(store, repo)
@@ -589,49 +639,69 @@ export async function startPilot(
       )
       .all(repo + ":") as any[];
     const repairs = repairWorker.list();
-    const jobCards = rawJobs.map((job) => {
-      const detail = JSON.parse(job.body),
-        release = releases.find(
-          (r) => r.plan.pr === detail.pr && r.plan.head === detail.head,
-        );
-      return {
-        key: job.key,
-        pr: detail.pr,
-        head: detail.head,
-        commit: detail.head,
-        title: detail.title || `Pull request #${detail.pr}`,
-        url: detail.url || `https://github.com/${repo}/pull/${detail.pr}`,
-        state: job.state,
-        analysisState: job.state,
-        error: job.state === "failed" ? detail.error || null : null,
-        attempts: job.attempts,
-        result: detail.result || null,
-        summary:
-          detail.result?.summary ||
-          (job.state === "failed" ? detail.error : null) ||
-          null,
-        releaseId: release?.id || null,
-        release: release || null,
-        notes: feedback.filter(
-          (n) => n.jobKey === job.key && n.kind === "note",
-        ),
-        repair:
-          repairs.find(
-            (r) =>
-              r.parentJobKey === job.key ||
-              (r.sourcePr === detail.pr && r.sourceHead === detail.head),
-          ) || null,
-      };
-    });
+    const metadata = store.db
+      .prepare("SELECT * FROM operator_jobs")
+      .all() as any[];
+    const jobCards = rawJobs
+      .filter((job) => !metadata.find((m) => m.job_key === job.key)?.archived)
+      .map((job) => {
+        const detail = JSON.parse(job.body),
+          release = releases.find(
+            (r) => r.plan.pr === detail.pr && r.plan.head === detail.head,
+          );
+        return {
+          key: job.key,
+          pr: detail.pr,
+          head: detail.head,
+          commit: detail.head,
+          title:
+            metadata.find((m) => m.job_key === job.key)?.label ||
+            detail.title ||
+            `Pull request #${detail.pr}`,
+          label: metadata.find((m) => m.job_key === job.key)?.label || null,
+          url: detail.url || `https://github.com/${repo}/pull/${detail.pr}`,
+          state: job.state,
+          analysisState: job.state,
+          error: job.state === "failed" ? detail.error || null : null,
+          attempts: job.attempts,
+          result: detail.result || null,
+          summary:
+            detail.result?.summary ||
+            (job.state === "failed" ? detail.error : null) ||
+            null,
+          releaseId: release?.id || null,
+          policyDraft: jobPolicyDraft(store,job.key),
+          release: release || null,
+          notes: feedback.filter(
+            (n) => n.jobKey === job.key && n.kind === "note",
+          ),
+          repair:
+            repairs.find(
+              (r) =>
+                r.parentJobKey === job.key ||
+                (r.sourcePr === detail.pr && r.sourceHead === detail.head),
+            ) || null,
+        };
+      });
     return {
       repo,
+      demoPreset,
+      proposalPreset,
       policyDefaults,
       policySchema,
       health,
       jobCards,
       repairs,
-      notes: feedback.filter((n) => n.kind === "note"),
-      refineRequests: feedback.filter((n) => n.kind === "refine"),
+      notes: feedback.filter(
+        (n) =>
+          n.kind === "note" &&
+          !metadata.find((m) => m.job_key === n.jobKey)?.archived,
+      ),
+      refineRequests: feedback.filter(
+        (n) =>
+          n.kind === "refine" &&
+          !metadata.find((m) => m.job_key === n.jobKey)?.archived,
+      ),
       foundation: readiness,
       mode: readiness.passed
         ? "Release gates available"
@@ -651,7 +721,7 @@ export async function startPilot(
       environment: environmentId,
       releases: store
         .all()
-        .filter((r) => r.plan.repo === repo)
+        .filter((r) => r.plan.repo === repo && r.state !== "Archived")
         .map((r) => {
           const latest = store.db
             .prepare(
@@ -674,9 +744,19 @@ export async function startPilot(
           };
         }),
       jobs: jobCards,
-      incidents: store.db
-        .prepare("SELECT * FROM incidents ORDER BY rowid DESC LIMIT 100")
-        .all(),
+      incidents: (
+        store.db
+          .prepare(
+            "SELECT i.*,r.body AS report FROM incidents i LEFT JOIN incident_reports r ON i.id=r.id ORDER BY i.rowid DESC LIMIT 100",
+          )
+          .all() as any[]
+      )
+        .filter((i) => releases.some((r) => r.id === i.release_id))
+        .map((i) => ({
+          ...i,
+          report: i.report ? JSON.parse(i.report) : null,
+          reportUrl: `/api/incidents/${i.id}/report`,
+        })),
       audit: store.db
         .prepare("SELECT * FROM audit ORDER BY sequence DESC LIMIT 100")
         .all(),
@@ -724,6 +804,26 @@ export async function startPilot(
         reply(200, { ...snapshot(), csrf: token });
         return;
       }
+      const incidentRoute = /^\/api\/incidents\/([a-f0-9-]{36})\/report$/.exec(
+        path,
+      );
+      if (req.method === "GET" && incidentRoute) {
+        const incident = store.db
+          .prepare(
+            "SELECT i.release_id,r.body FROM incidents i JOIN incident_reports r ON i.id=r.id WHERE i.id=?",
+          )
+          .get(incidentRoute[1]) as
+          { release_id: string; body: string } | undefined;
+        if (!incident || store.get(incident.release_id).plan.repo !== repo)
+          throw Error("Unknown incident report");
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+          "Content-Disposition": `attachment; filename="releasepilot-incident-${incidentRoute[1]}.json"`,
+        });
+        res.end(incident.body);
+        return;
+      }
       if (req.method === "GET" && path === "/api/traffic/status") {
         reply(200, await traffic("/status"));
         return;
@@ -758,13 +858,36 @@ export async function startPilot(
         if (Buffer.byteLength(raw) > 16_384) throw Error("Body too large");
       }
       const body = JSON.parse(raw || "{}");
+      if(path==="/api/job-policy") {
+        reply(200,saveJobPolicy(store,repo,environmentId,body));
+        return;
+      }
+      if (path === "/api/job" || path === "/api/archive") {
+        reply(200, editJob(store, repo, body, path === "/api/archive"));
+        return;
+      }
+      if (path === "/api/proposal-preset") {
+        if (!["demo", "general"].includes(body.preset))
+          throw Error("Unknown proposal preset");
+        proposalPreset = body.preset;
+        store.db
+          .prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
+          .run(presetKey, proposalPreset);
+        store.audit("", "proposal_preset_changed", {
+          repo,
+          preset: proposalPreset,
+        });
+        reply(200, { proposalPreset });
+        return;
+      }
       if (path === "/api/retry-analysis") {
         reply(200, retryAnalysis(store, repo, body));
         return;
       }
       if (path === "/api/retry-repair") {
-        if(typeof body.repairId!=="string")throw Error("Repair ID required");
-        reply(200,repairWorker.retry(body.repairId));
+        if (typeof body.repairId !== "string")
+          throw Error("Repair ID required");
+        reply(200, repairWorker.retry(body.repairId));
         return;
       }
       if (path === "/api/watcher") {
@@ -899,7 +1022,8 @@ export async function startPilot(
     server.listen(port, "127.0.0.1", resolve);
   });
   let cycling = false,
-    nextController = 0;
+    nextController = 0,nextReadiness=0;
+  const deploymentChecks=new Map<string,number>();
   const interval = setInterval(() => {
     if (cycling || stopped || commanding) return;
     cycling = true;
@@ -910,10 +1034,11 @@ export async function startPilot(
           void sync();
         }
         if (!commanding && Date.now() >= nextController) {
-          nextController = Date.now() + 15_000;
-          void refreshReadiness();
+          nextController = Date.now() + 1000;
+          if(Date.now()>=nextReadiness){nextReadiness=Date.now()+10_000;void refreshReadiness();}
           for (const r of store.all().filter((r) => r.plan.repo === repo)) {
             if (r.state === "Waiting for deployment") {
+              if(Date.now()-(deploymentChecks.get(r.id)||0)<10_000)continue;deploymentChecks.set(r.id,Date.now());
               try {
                 await withFoundation(
                   analysisStore,
@@ -931,6 +1056,7 @@ export async function startPilot(
           }
         }
         void analyzeNext();
+        materializePendingProposal();
         void drainFeedback();
         if (!repairing) {
           repairing = true;

@@ -199,7 +199,7 @@ export class GitHub {
     // Known Bite integration evidence is read at the same PR head, without
     // executing repository code. Keep unchanged support distinct from the diff.
     const supportingFiles = [];
-    for (const path of ["src/bite/server.ts", "src/bite/data.ts", "src/bite/metrics.ts"])
+    for (const path of ["src/bite/server.ts", "src/bite/data.ts", "src/bite/metrics.ts", "apps/bite/src/main.tsx", "vite.config.ts"])
       if (profile.paths.includes(path) && !files.some((f) => f.path === path))
         supportingFiles.push(await this.file(path, pr.head.sha));
     const result = {

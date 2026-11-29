@@ -15,6 +15,7 @@ import {
   initializeFeedback,
   recordFeedback,
   feedbackRows,
+  retryAnalysis,
 } from "../src/operator-state.js";
 import {
   selectedMetrics,
@@ -334,6 +335,54 @@ test("operator notes and refinement requests persist against exact existing jobs
         instruction: "bad scope",
       }),
     );
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("explicit retry only resets failed scoped jobs and retains original failure audit without granting permissions", () => {
+  const dir = mkdtempSync(join(tmpdir(), "analysis-retry-"));
+  const s = new ControllerStore(join(dir, "db.sqlite"));
+  try {
+    const key = "owner/repo:1:" + r.plan.head;
+    s.db
+      .prepare("INSERT INTO ingestion VALUES(?,?,?,?)")
+      .run(
+        key,
+        JSON.stringify({
+          pr: 1,
+          head: r.plan.head,
+          error: "schema unavailable",
+        }),
+        "failed",
+        3,
+      );
+    s.audit("", "analysis_failed", { key, error: "schema unavailable" });
+    assert.throws(() => retryAnalysis(s, "other/repo", { jobKey: key }));
+    const retried = retryAnalysis(s, "owner/repo", { jobKey: key });
+    assert.equal(retried.state, "pending");
+    assert.equal(
+      s.db.prepare("SELECT attempts FROM ingestion WHERE key=?").get(key)
+        ?.attempts,
+      0,
+    );
+    assert.throws(() => retryAnalysis(s, "owner/repo", { jobKey: key }));
+    assert.equal(
+      s.db
+        .prepare("SELECT count(*) n FROM audit WHERE kind='analysis_failed'")
+        .get()?.n,
+      1,
+    );
+    assert.equal(
+      s.db
+        .prepare(
+          "SELECT count(*) n FROM audit WHERE kind='analysis_retry_requested'",
+        )
+        .get()?.n,
+      1,
+    );
+    assert.equal(s.db.prepare("SELECT count(*) n FROM approvals").get()?.n, 0);
   } finally {
     s.close();
     rmSync(dir, { recursive: true, force: true });
