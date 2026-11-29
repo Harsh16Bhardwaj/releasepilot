@@ -1,0 +1,67 @@
+RECORDING START — EXACT WORKSPACES
+
+Repository to watch:
+https://github.com/Harsh16Bhardwaj/releasepilot-bite-demo
+CLI repository parameter: Harsh16Bhardwaj/releasepilot-bite-demo
+
+1. Agent/project terminal:
+cd D:\ps5
+npm.cmd run demo:up
+
+This reuses matching services already running. Do not start another watcher.
+If only the Pilot service is stopped:
+npm.cmd run pilot -- --repo Harsh16Bhardwaj/releasepilot-bite-demo
+
+2. Your recording commit terminal (separate window):
+cd D:\ps5\demo-workspaces\bite-redesign
+git status --short
+git diff --cached --stat
+git commit -m "feat(bite): refresh menu behind menu_redesign"
+cd D:\ps5
+npm.cmd run demo:publish
+
+The files are already staged on efficiency/record-menu-redesign. Commit saves
+locally; demo:publish pushes that branch and creates the GitHub PR. A local commit
+alone cannot be detected by a GitHub watcher. The helper refuses the wrong remote.
+
+3. URLs:
+Dashboard: http://127.0.0.1:3300/
+Bite before: http://127.0.0.1:3100/?preview=original
+Traffic Lab: http://127.0.0.1:3100/lab
+
+Old rehearsal cards were archived locally (not deleted) so the dashboard starts
+empty. Old PRs remain on GitHub as evidence. Their unchanged revisions do not
+reappear as new cards; a changed old PR revision is new work and may appear.
+The archive preserves audit history and grants no release permissions.
+
+4. Traffic:
+Dashboard > Agent > Simulation. Choose Healthy first; choose Stage drop for the
+regression experiment. Set requests/sec10, run limit10minutes, jitter0..0.1, and
+keep over-sampling enabled. Start only after the clean merged demo build is
+running and0% is verified. At0 the finite baseline collects then waits. Record
+release permissions promptly after baseline drains. Stop between cases.
+Metrics on a job card > Policy: Engaged-session rate20percentage-point maxdrop;
+Average active time2second maxdrop; stages3,8,20,45,75,100;30second windows.
+Saved policy is not release approval. Merge/deployment/permissions remain human.
+
+Folder meanings:
+D:\ps5 = ReleasePilot service, controller, agent instructions, Traffic Lab.
+D:\ps5\demo-workspaces\bite = clean baseline/deployment worktree.
+D:\ps5\demo-workspaces\bite-redesign = YOUR staged recording changes.
+Other bite-* worktrees are separate prepared/rehearsal cases; don't commit those
+by accident. See demo-kit/TWO-CASES.md for the separate already-published PR3/PR4
+test flow. Those cards are archived for a clean recording opening.
+
+5. Prompt for a fresh Codex development chat opened in D:\ps5:
+
+Read AGENTS.md, README.md and demo-kit/START-HERE.txt. Manage ReleasePilot watching
+Harsh16Bhardwaj/releasepilot-bite-demo every10seconds for onehour. Verify and reuse
+the existing local watcher on3300; if absent, start it using the documented Pilot
+command. Do not implement a second polling loop or duplicate worker. Keep Bite
+and Traffic Lab running locally. New PRs should be scanned and become job cards;
+prepare supported repair PRs when needed. Do not commit/publish my staged recording
+change, merge PRs, grant release permissions, change flags without approved policy,
+read credentials into prompts or spend money. Preserve independent demo history.
+
+The long-running watcher owns polling. Codex is invoked for each bounded analysis
+or repair; the chat need not manually poll every10seconds.
