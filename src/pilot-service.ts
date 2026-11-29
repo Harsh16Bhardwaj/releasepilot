@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { dashboard } from "./operator-dashboard.js";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
@@ -15,6 +16,21 @@ import { GitHub } from "./github.js";
 import { Store } from "./store.js";
 import { analyze } from "./analysis.js";
 import { proposeFromAnalysis } from "./proposal.js";
+import { RepairWorker, REPAIR_PREFIX } from "./repair-worker.js";
+import {
+  selectedMetrics,
+  repairNeeded,
+  refinementAllowed,
+} from "./repair-selection.js";
+import { normalizePolicy, policyDefaults, policySchema } from "./policy.js";
+import {
+  initializeFeedback,
+  feedbackRows,
+  recordFeedback,
+  updateWatcher,
+  watcherActive,
+  retryAnalysis,
+} from "./operator-state.js";
 import { foundationGate, recordBundleProof, withFoundation } from "./gate.js";
 import {
   FlagsmithManagement,
@@ -67,6 +83,75 @@ export async function startPilot(
     throw e;
   }
   store.recover(environmentId);
+  initializeFeedback(store);
+  const watcherKey = "watcher:" + repo;
+  const savedWatcher = store.db
+    .prepare("SELECT body FROM cursors WHERE key=?")
+    .get(watcherKey) as { body: string } | undefined;
+  let watcher = updateWatcher(
+    savedWatcher ? JSON.parse(savedWatcher.body) : undefined,
+  );
+  const saveWatcher = () =>
+    store.db
+      .prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
+      .run(watcherKey, JSON.stringify(watcher));
+  saveWatcher();
+  let repairing = false,
+    drainingFeedback = false;
+  function repairPolicy(pr: number, head: string) {
+    return normalizePolicy(
+      store
+        .all()
+        .find(
+          (r) =>
+            r.plan.repo === repo && r.plan.pr === pr && r.plan.head === head,
+        )?.plan.policy,
+    );
+  }
+  function enqueueRepair(
+    bundle: Awaited<ReturnType<GitHub["bundle"]>>,
+    analysis: any,
+    key: string,
+    feedback?: string,
+  ) {
+    const policy = repairPolicy(bundle.pr, bundle.headSha),
+      metrics = selectedMetrics(policy);
+    if (!refinementAllowed(analysis, metrics, feedback))
+      throw Error(
+        "Repair requires a missing safeguard or explicit refinement of a supported menu rollout; other blocked changes require manual review",
+      );
+    const release = store
+      .all()
+      .find(
+        (r) =>
+          r.plan.repo === repo &&
+          r.plan.pr === bundle.pr &&
+          r.plan.head === bundle.headSha,
+      );
+    const history = release
+      ? (
+          store.db
+            .prepare(
+              "SELECT body FROM audit WHERE release_id=? AND kind='evaluation' ORDER BY sequence DESC LIMIT 30",
+            )
+            .all(release.id) as any[]
+        ).map((r) => JSON.parse(r.body))
+      : [];
+    const repair = repairWorker.enqueue({
+      bundle,
+      analysis,
+      metrics,
+      metricContext: { policy, latest: history[0] || null, history },
+      feedback,
+      parentJobKey: key,
+    });
+    store.audit("", "repair_enqueued", {
+      jobKey: key,
+      repairId: repair.id,
+      selectedMetrics: metrics,
+    });
+    return repair;
+  }
   let stopped = false,
     syncing = false,
     lastSync: number | null = null,
@@ -87,6 +172,19 @@ export async function startPilot(
     throw Error("FLAGSMITH_ROLLOUT_SEGMENT_ID required");
   }
   const api = new FlagsmithManagement(menuCfg);
+  const repairWorker = new RepairWorker(
+    repo,
+    cfg,
+    github,
+    join(runtime, "controller.sqlite"),
+  );
+  let health: {
+    checkedAt: number | null;
+    bite: any;
+    flags: any;
+    traffic: any;
+    error: string | null;
+  } = { checkedAt: null, bite: null, flags: null, traffic: null, error: null };
   let readiness = await foundationGate(analysisStore, cfg, github);
   let checkingGate = false;
   const releaseGates = new Map<
@@ -97,6 +195,28 @@ export async function startPilot(
     if (checkingGate || stopped) return;
     checkingGate = true;
     try {
+      const readings = await Promise.allSettled([
+        app("/api/health"),
+        app("/api/flags"),
+        traffic("/status"),
+      ]);
+      health = {
+        checkedAt: Date.now(),
+        bite: readings[0].status === "fulfilled" ? readings[0].value : null,
+        flags: readings[1].status === "fulfilled" ? readings[1].value : null,
+        traffic:
+          readings[2].status === "fulfilled"
+            ? {
+                ...readings[2].value,
+                label: "Simulation — not rollout evidence",
+              }
+            : null,
+        error:
+          readings
+            .filter((r) => r.status === "rejected")
+            .map((r) => redact(String((r as PromiseRejectedResult).reason)))
+            .join("; ") || null,
+      };
       readiness = await foundationGate(analysisStore, cfg, github);
       for (const r of store
         .all()
@@ -130,6 +250,23 @@ export async function startPilot(
       throw Error(`Bite ${path.split("?")[0]} HTTP ${response.status}`);
     return response.json() as Promise<any>;
   }
+  async function traffic(path: string, method = "GET", value?: unknown) {
+    if (!["/status", "/start", "/stop"].includes(path))
+      throw Error("Unknown simulation operation");
+    const r = await fetch("http://127.0.0.1:3200" + path, {
+      method,
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+      headers: { "Content-Type": "application/json" },
+      ...(value !== undefined ? { body: JSON.stringify(value) } : {}),
+    });
+    const data = await r.json();
+    if (!r.ok)
+      throw Error(
+        `Traffic Lab HTTP ${r.status}: ${redact(String(data.error || "request failed"))}`,
+      );
+    return data;
+  }
   function window(value: any): Window {
     return {
       from: value.query.from,
@@ -143,12 +280,18 @@ export async function startPilot(
       control: {
         completed: value.cohorts.original.completed,
         cartRate: value.cohorts.original.cartRatePercent,
+        checkoutRate: value.cohorts.original.checkoutRatePercent,
+        bounceRate: value.cohorts.original.bounceRatePercent,
+        p95Latency: value.cohorts.original.p95Ms,
       },
       treatment: {
         completed: value.cohorts.redesign.completed,
         cartRate: value.cohorts.redesign.cartRatePercent,
         requests: value.cohorts.redesign.requests,
         errors: value.cohorts.redesign.errors,
+        checkoutRate: value.cohorts.redesign.checkoutRatePercent,
+        bounceRate: value.cohorts.redesign.bounceRatePercent,
+        p95Latency: value.cohorts.redesign.p95Ms,
       },
     };
   }
@@ -248,9 +391,9 @@ export async function startPilot(
         ready: health.rolloutReady === true,
       };
     },
-    baseline: async (build, now) => {
+    baseline: async (build, now, policy = policyDefaults) => {
       const m = await app(
-        `/api/metrics?from=${now - 120_000}&to=${now - 1000}&build=${build}`,
+        `/api/metrics?from=${now - policy.maxWaitSeconds * 1000}&to=${now - 1000}&build=${build}`,
       );
       const w = window(m);
       w.eligible = m.quality.flagsmithOnly && !m.quality.previewIncluded;
@@ -272,7 +415,7 @@ export async function startPilot(
   };
   const controller = new Controller(store, adapter);
   async function sync() {
-    if (syncing || stopped) return;
+    if (syncing || stopped || !watcherActive(watcher)) return;
     syncing = true;
     try {
       const cursor = store.db
@@ -282,23 +425,43 @@ export async function startPilot(
       for (const page of await github.pollPRs(etags)) {
         if (page.etag) etags[String(page.page)] = page.etag;
         for (const pr of page.items || []) {
+          if (!watcherActive(watcher)) break;
+          if (
+            typeof pr.head?.ref === "string" &&
+            pr.head.ref.startsWith(REPAIR_PREFIX)
+          )
+            continue;
           if (!pr.head?.sha || !Number.isSafeInteger(pr.number)) continue;
           const key = `${repo}:${pr.number}:${pr.head.sha}`;
           store.db
             .prepare(
               "INSERT OR IGNORE INTO ingestion(key,body,state) VALUES(?,?,'pending')",
             )
-            .run(key, JSON.stringify({ pr: pr.number, head: pr.head.sha }));
+            .run(
+              key,
+              JSON.stringify({
+                pr: pr.number,
+                head: pr.head.sha,
+                title: redact(String(pr.title || "Pull request #" + pr.number)),
+                url: `https://github.com/${repo}/pull/${pr.number}`,
+                headRef: pr.head.ref || null,
+                observedAt: Date.now(),
+              }),
+            );
         }
       }
-      store.db
-        .prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
-        .run(repo, JSON.stringify(etags));
+      if (watcherActive(watcher))
+        store.db
+          .prepare("INSERT OR REPLACE INTO cursors VALUES(?,?)")
+          .run(repo, JSON.stringify(etags));
       lastSync = Date.now();
       error = null;
     } catch (e: any) {
       error = redact(String(e));
-      nextSync = Math.max(Date.now() + 15_000, e.retryAt || 0);
+      nextSync = Math.max(
+        Date.now() + watcher.intervalSeconds * 1000,
+        e.retryAt || 0,
+      );
     } finally {
       syncing = false;
     }
@@ -308,9 +471,9 @@ export async function startPilot(
     if (analyzing || stopped) return;
     const job = store.db
       .prepare(
-        "SELECT * FROM ingestion WHERE instr(key,?)=1 AND state IN ('pending','failed') AND attempts<3 ORDER BY rowid LIMIT 1",
+        "SELECT * FROM ingestion WHERE instr(key,?)=1 AND state IN ('pending','failed') AND attempts<3 AND COALESCE(json_extract(body,'$.retryAt'),0)<=? ORDER BY rowid LIMIT 1",
       )
-      .get(repo + ":") as any;
+      .get(repo + ":", Date.now()) as any;
     if (!job) return;
     analyzing = true;
     try {
@@ -327,10 +490,7 @@ export async function startPilot(
       const result = await analyze(bundle, cfg, analysisStore);
       store.db
         .prepare("UPDATE ingestion SET state='completed',body=? WHERE key=?")
-        .run(
-          JSON.stringify({ pr: detail.pr, head: detail.head, result }),
-          job.key,
-        );
+        .run(JSON.stringify({ ...detail, error: null, result }), job.key);
       store.audit("", "analysis_completed", {
         pr: detail.pr,
         head: detail.head,
@@ -339,10 +499,34 @@ export async function startPilot(
       // Local proposal creation has no permission/write authority. Its failures
       // are audited separately and must not turn validated analysis into failure.
       proposeFromAnalysis(store, repo, environmentId, result);
+      if (
+        repairNeeded(
+          result,
+          selectedMetrics(repairPolicy(detail.pr, detail.head)),
+        )
+      ) {
+        try {
+          enqueueRepair(bundle, result, job.key);
+        } catch (e) {
+          store.audit("", "repair_enqueue_failed", {
+            jobKey: job.key,
+            error: redact(String(e)),
+          });
+        }
+      }
     } catch (e) {
+      const failedDetail = JSON.parse(job.body);
       store.db
-        .prepare("UPDATE ingestion SET state='failed' WHERE key=?")
-        .run(job.key);
+        .prepare("UPDATE ingestion SET state='failed',body=? WHERE key=?")
+        .run(
+          JSON.stringify({
+            ...failedDetail,
+            error: redact(String(e)),
+            failedAt: Date.now(),
+            retryAt: Date.now() + (job.attempts + 1) * 15_000,
+          }),
+          job.key,
+        );
       store.audit("", "analysis_failed", {
         key: job.key,
         error: redact(String(e)),
@@ -355,14 +539,115 @@ export async function startPilot(
     .prepare("UPDATE ingestion SET state='failed' WHERE state='analyzing'")
     .run();
   const clients = new Set<import("node:http").ServerResponse>();
+  async function drainFeedback() {
+    if (drainingFeedback || stopped) return;
+    const request = feedbackRows(store, repo)
+      .reverse()
+      .find((r) => r.kind === "refine" && r.state === "pending");
+    if (!request) return;
+    drainingFeedback = true;
+    try {
+      const job = store.db
+        .prepare("SELECT body FROM ingestion WHERE key=? AND state='completed'")
+        .get(request.jobKey) as { body: string } | undefined;
+      if (!job) throw Error("Validated source job missing");
+      const detail = JSON.parse(job.body),
+        bundle = await github.bundle(request.pr);
+      if (bundle.headSha !== request.head)
+        throw Error(
+          "Source revision changed; refinement requires fresh analysis",
+        );
+      const repair = enqueueRepair(
+        bundle,
+        detail.result,
+        request.jobKey,
+        request.text,
+      );
+      store.db
+        .prepare(
+          "UPDATE operator_feedback SET state='queued',repair_id=? WHERE id=?",
+        )
+        .run(repair.id, request.id);
+    } catch (e) {
+      store.db
+        .prepare("UPDATE operator_feedback SET state='failed' WHERE id=?")
+        .run(request.id);
+      store.audit("", "refine_failed", {
+        id: request.id,
+        reason: redact(String(e)),
+      });
+    } finally {
+      drainingFeedback = false;
+    }
+  }
   function snapshot() {
+    const releases = store.all().filter((r) => r.plan.repo === repo);
+    const feedback = feedbackRows(store, repo);
+    const rawJobs = store.db
+      .prepare(
+        "SELECT key,state,attempts,body FROM ingestion WHERE instr(key,?)=1 ORDER BY rowid DESC LIMIT 50",
+      )
+      .all(repo + ":") as any[];
+    const repairs = repairWorker.list();
+    const jobCards = rawJobs.map((job) => {
+      const detail = JSON.parse(job.body),
+        release = releases.find(
+          (r) => r.plan.pr === detail.pr && r.plan.head === detail.head,
+        );
+      return {
+        key: job.key,
+        pr: detail.pr,
+        head: detail.head,
+        commit: detail.head,
+        title: detail.title || `Pull request #${detail.pr}`,
+        url: detail.url || `https://github.com/${repo}/pull/${detail.pr}`,
+        state: job.state,
+        analysisState: job.state,
+        error: job.state === "failed" ? detail.error || null : null,
+        attempts: job.attempts,
+        result: detail.result || null,
+        summary:
+          detail.result?.summary ||
+          (job.state === "failed" ? detail.error : null) ||
+          null,
+        releaseId: release?.id || null,
+        release: release || null,
+        notes: feedback.filter(
+          (n) => n.jobKey === job.key && n.kind === "note",
+        ),
+        repair:
+          repairs.find(
+            (r) =>
+              r.parentJobKey === job.key ||
+              (r.sourcePr === detail.pr && r.sourceHead === detail.head),
+          ) || null,
+      };
+    });
     return {
       repo,
+      policyDefaults,
+      policySchema,
+      health,
+      jobCards,
+      repairs,
+      notes: feedback.filter((n) => n.kind === "note"),
+      refineRequests: feedback.filter((n) => n.kind === "refine"),
       foundation: readiness,
       mode: readiness.passed
         ? "Release gates available"
         : "Observer only — release permissions/exposure blocked",
-      watcher: { lastSync, error, syncing, analyzing, nextSync },
+      watcher: {
+        ...watcher,
+        pollIntervalSeconds: watcher.intervalSeconds,
+        sessionDurationSeconds: watcher.durationSeconds,
+        expired: Date.now() >= watcher.expiresAt,
+        intakeActive: watcherActive(watcher),
+        lastSync,
+        error,
+        syncing,
+        analyzing,
+        nextSync,
+      },
       environment: environmentId,
       releases: store
         .all()
@@ -375,16 +660,20 @@ export async function startPilot(
             .get(r.id) as { body: string } | undefined;
           return {
             ...r,
+            plan: { ...r.plan, policy: normalizePolicy(r.plan.policy) },
             approvalScope: approvalScope(r),
             foundation: releaseGates.get(r.id) || null,
             latestWindow: latest ? JSON.parse(latest.body) : null,
+            metricHistory: (
+              store.db
+                .prepare(
+                  "SELECT at,body FROM audit WHERE release_id=? AND kind='evaluation' ORDER BY sequence DESC LIMIT 30",
+                )
+                .all(r.id) as any[]
+            ).map((v) => ({ at: v.at, ...JSON.parse(v.body) })),
           };
         }),
-      jobs: store.db
-        .prepare(
-          "SELECT key,state,attempts,body FROM ingestion WHERE instr(key,?)=1 ORDER BY rowid DESC LIMIT 30",
-        )
-        .all(repo + ":"),
+      jobs: jobCards,
       incidents: store.db
         .prepare("SELECT * FROM incidents ORDER BY rowid DESC LIMIT 100")
         .all(),
@@ -435,6 +724,10 @@ export async function startPilot(
         reply(200, { ...snapshot(), csrf: token });
         return;
       }
+      if (req.method === "GET" && path === "/api/traffic/status") {
+        reply(200, await traffic("/status"));
+        return;
+      }
       if (req.method === "GET" && path === "/api/stream") {
         res.writeHead(200, {
           "Content-Type": "text/event-stream",
@@ -465,9 +758,54 @@ export async function startPilot(
         if (Buffer.byteLength(raw) > 16_384) throw Error("Body too large");
       }
       const body = JSON.parse(raw || "{}");
+      if (path === "/api/retry-analysis") {
+        reply(200, retryAnalysis(store, repo, body));
+        return;
+      }
+      if (path === "/api/watcher") {
+        watcher = updateWatcher(watcher, body);
+        saveWatcher();
+        nextSync = 0;
+        store.audit("", "watcher_updated", { repo, ...watcher });
+        reply(200, { watcher });
+        return;
+      }
+      if (
+        path === "/api/note" ||
+        path === "/api/refine" ||
+        path === "/api/repair"
+      ) {
+        reply(
+          200,
+          recordFeedback(
+            store,
+            repo,
+            path === "/api/note" ? "note" : "refine",
+            body,
+          ),
+        );
+        return;
+      }
+      if (path === "/api/traffic/start" || path === "/api/traffic/stop") {
+        reply(
+          200,
+          await traffic(
+            path.endsWith("/start") ? "/start" : "/stop",
+            "POST",
+            body,
+          ),
+        );
+        return;
+      }
       if (path === "/api/sync") {
         await sync();
-        reply(200, { synced: true });
+        reply(200, {
+          synced: watcherActive(watcher),
+          intakeActive: watcherActive(watcher),
+          reason: watcherActive(watcher)
+            ? null
+            : "Watcher is paused or intake session expired",
+        });
         return;
       }
       if (path === "/api/create") {
@@ -487,6 +825,7 @@ export async function startPilot(
           environment: environmentId,
           flag: body.flag,
           percentages: body.percentages,
+          policy: normalizePolicy(body.policy),
         };
         reply(200, store.create(plan, analysis.classification));
         return;
@@ -503,7 +842,36 @@ export async function startPilot(
           () => store.approve(r.id, body.scope, body.progress, body.rollback),
         );
       } else if (path === "/api/plan") {
-        store.revise(r.id, { ...r.plan, percentages: body.percentages });
+        const revised = store.revise(r.id, {
+          ...r.plan,
+          percentages: body.percentages ?? r.plan.percentages,
+          policy: normalizePolicy(body.policy ?? r.plan.policy),
+        });
+        if (
+          JSON.stringify(selectedMetrics(r.plan.policy)) !==
+          JSON.stringify(selectedMetrics(revised.plan.policy))
+        ) {
+          const key = `${repo}:${r.plan.pr}:${r.plan.head}`,
+            row = store.db
+              .prepare(
+                "SELECT body FROM ingestion WHERE key=? AND state='completed'",
+              )
+              .get(key) as { body: string } | undefined;
+          if (
+            row &&
+            repairNeeded(
+              JSON.parse(row.body).result,
+              selectedMetrics(revised.plan.policy),
+            )
+          )
+            recordFeedback(store, repo, "refine", {
+              jobKey: key,
+              text:
+                "Policy change: add missing source instrumentation for selected guardrails " +
+                selectedMetrics(revised.plan.policy).join(", ") +
+                ". Preserve feature fallback and require human review of any repair PR.",
+            });
+        }
       } else if (path === "/api/hold") {
         controller.hold(r, "Operator hold");
       } else if (path === "/api/reconcile") {
@@ -533,7 +901,7 @@ export async function startPilot(
     void (async () => {
       try {
         if (Date.now() >= nextSync) {
-          nextSync = Date.now() + 15_000;
+          nextSync = Date.now() + watcher.intervalSeconds * 1000;
           void sync();
         }
         if (!commanding && Date.now() >= nextController) {
@@ -558,6 +926,20 @@ export async function startPilot(
           }
         }
         void analyzeNext();
+        void drainFeedback();
+        if (!repairing) {
+          repairing = true;
+          void repairWorker
+            .tick()
+            .catch((e) => {
+              store.audit("", "repair_worker_error", {
+                error: redact(String(e)),
+              });
+            })
+            .finally(() => {
+              repairing = false;
+            });
+        }
         for (const client of clients) client.write("data: refresh\n\n");
       } catch (e) {
         error = redact(String(e));
@@ -579,13 +961,15 @@ export async function startPilot(
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
   });
-  while (cycling || analyzing || syncing || checkingGate)
+  while (
+    cycling ||
+    analyzing ||
+    syncing ||
+    checkingGate ||
+    repairing ||
+    drainingFeedback
+  )
     await new Promise((resolve) => setTimeout(resolve, 100));
+  repairWorker.close();
   store.close();
 }
-
-const dashboard = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>ReleasePilot operator</title><style>body{font:16px system-ui;max-width:1100px;margin:40px auto;padding:20px;background:#111b27;color:#ecf1f7}button,input,textarea{font:inherit;padding:8px;margin:6px;background:#213247;color:inherit;border:1px solid #638097;border-radius:5px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#172637;padding:16px}article{border:1px solid #638097;padding:20px;margin:20px 0}label{display:block}small{color:#b9cadd}</style><h1>ReleasePilot operator</h1><p>Local demo policies. Human permissions bind the displayed PR revision and immutable plan. Simulated traffic is labelled in evidence; it does not prove real-user preference.</p><button id="sync">Sync GitHub</button><p id="notice"></p><h2>Foundation readiness</h2><pre id="foundation"></pre><h2>Connection and watcher</h2><pre id="watcher"></pre><h2>Validated analysis jobs</h2><pre id="jobs"></pre><form id="create"><h3>Create a release from validated progressive analysis</h3><input name="pr" type="number" placeholder="PR number" required><input name="head" placeholder="40-character head SHA" required><input name="flag" value="menu_redesign" required><input name="percentages" value="5,25,50,100" required><button>Create proposal</button></form><main id="releases"></main><h2>Incidents and audit</h2><pre id="audit"></pre><script>
-let csrf='',lastReleases='';const $=id=>document.getElementById(id);async function post(path,body){try{const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Pilot-CSRF':csrf},body:JSON.stringify(body)});const v=await r.json();$('notice').textContent=r.ok?'Command recorded':v.error;await refresh()}catch(e){$('notice').textContent=String(e)}}
-function pre(value){const p=document.createElement('pre');p.textContent=JSON.stringify(value,null,2);return p}
-async function refresh(){const r=await fetch('/api/state');if(!r.ok){$('notice').textContent='Session expired. Reload this page.';return}const s=await r.json();csrf=s.csrf;$('foundation').textContent=JSON.stringify({mode:s.mode,...s.foundation},null,2);$('watcher').textContent=JSON.stringify(s.watcher,null,2);$('jobs').textContent=JSON.stringify(s.jobs,null,2);$('audit').textContent=JSON.stringify({incidents:s.incidents,audit:s.audit},null,2);const signature=JSON.stringify(s.releases);if(signature===lastReleases)return;lastReleases=signature;$('releases').replaceChildren();for(const x of s.releases){const a=document.createElement('article');const h=document.createElement('h2');h.textContent=x.state+' — PR #'+x.plan.pr;a.append(h,pre(x));if(x.latestWindow){const w=x.latestWindow.window;for(const [label,c]of [['Control',x.plan.percentages[x.stage]===100&&x.baseline?x.baseline.control:w.control],['Treatment',w.treatment]]){const l=document.createElement('label');l.textContent=label+': '+c.completed+'/50 complete sessions; cart '+(c.cartRate===null?'missing':c.cartRate.toFixed(1)+'%');const samples=document.createElement('progress');samples.max=50;samples.value=c.completed;const rate=document.createElement('progress');rate.max=100;rate.value=c.cartRate||0;l.append(samples,rate);a.append(l)}}const stages=document.createElement('input');stages.value=x.plan.percentages.join(',');a.append(stages);const edit=document.createElement('button');edit.textContent='Save new plan revision';edit.onclick=()=>post('plan',{id:x.id,percentages:stages.value.split(',').map(Number)});a.append(edit);const p=document.createElement('input'),b=document.createElement('input');p.type=b.type='checkbox';for(const [c,text]of [[p,'Allow progression for this scope'],[b,'Allow restoration on breach for this scope']]){const l=document.createElement('label');l.append(c,document.createTextNode(text));a.append(l)}for(const [label,path]of [['Record explicit permissions','approve'],['Hold','hold'],['Review restart reconciliation','reconcile'],['Restore captured configuration','rollback']]){const button=document.createElement('button');button.textContent=label;if(path==='approve')button.disabled=!x.foundation?.passed;button.onclick=()=>post(path,{id:x.id,scope:x.approvalScope,progress:p.checked,rollback:b.checked});a.append(button)}$('releases').append(a)}}
-$('sync').onclick=()=>post('sync',{});$('create').onsubmit=e=>{e.preventDefault();const f=new FormData(e.target);post('create',{pr:Number(f.get('pr')),head:f.get('head'),flag:f.get('flag'),percentages:String(f.get('percentages')).split(',').map(Number)})};refresh();const stream=new EventSource('/api/stream');stream.onmessage=refresh;stream.onopen=refresh;stream.onerror=()=>{$('notice').textContent='Connection interrupted; reconnecting and reloading persisted state.'};</script></html>`;

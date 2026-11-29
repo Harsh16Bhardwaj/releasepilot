@@ -3,6 +3,11 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { repository } from "./config.js";
+import {
+  normalizePolicy,
+  type PolicyInput,
+  type RolloutPolicy,
+} from "./policy.js";
 
 export type State =
   | "Watching"
@@ -23,6 +28,7 @@ export interface Plan {
   environment: string;
   flag: string;
   percentages: number[];
+  policy?: PolicyInput;
 }
 export interface Release {
   id: string;
@@ -48,12 +54,21 @@ export interface Window {
   frozen: boolean;
   fresh: boolean;
   eligible: boolean;
-  control: { completed: number; cartRate: number | null };
+  control: {
+    completed: number;
+    cartRate: number | null;
+    checkoutRate?: number | null;
+    bounceRate?: number | null;
+    p95Latency?: number | null;
+  };
   treatment: {
     completed: number;
     cartRate: number | null;
     requests: number;
     errors: number;
+    checkoutRate?: number | null;
+    bounceRate?: number | null;
+    p95Latency?: number | null;
   };
 }
 export interface Deployment {
@@ -74,13 +89,24 @@ export interface Adapter {
     value: { releaseId: string; stageId: string; build: string } | null,
   ): Promise<void>;
   deployment(plan: Plan): Promise<Deployment>;
-  baseline(build: string, now: number): Promise<Window>;
+  baseline(build: string, now: number, policy?: RolloutPolicy): Promise<Window>;
   window(release: Release, from: number, to: number): Promise<Window>;
 }
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
+function validMetrics(cohort: Window["control"], policy: RolloutPolicy) {
+  return Object.entries(policy.metrics).every(
+    ([metric, enabled]) =>
+      !enabled ||
+      (typeof (cohort as any)[metric] === "number" &&
+        Number.isFinite((cohort as any)[metric]) &&
+        (cohort as any)[metric] >= 0 &&
+        (metric === "p95Latency" || (cohort as any)[metric] <= 100)),
+  );
+}
 export function validatePlan(p: Plan) {
   repository(p.repo);
+  normalizePolicy(p.policy);
   if (
     !Number.isSafeInteger(p.pr) ||
     p.pr < 1 ||
@@ -104,7 +130,20 @@ export function validatePlan(p: Plan) {
 }
 export function approvalScope(r: Release) {
   return createHash("sha256")
-    .update(JSON.stringify([r.plan, r.version]))
+    .update(
+      JSON.stringify([
+        {
+          repo: r.plan.repo,
+          pr: r.plan.pr,
+          head: r.plan.head,
+          environment: r.plan.environment,
+          flag: r.plan.flag,
+          percentages: r.plan.percentages,
+          policy: normalizePolicy(r.plan.policy),
+        },
+        r.version,
+      ]),
+    )
     .digest("hex");
 }
 export class ControllerStore {
@@ -203,10 +242,20 @@ export class ControllerStore {
     const a = this.db
       .prepare("SELECT * FROM approvals WHERE release_id=?")
       .get(r.id) as any;
-    return a?.scope === approvalScope(r) && a[kind] === 1;
+    const legacyScope =
+      r.plan.policy === undefined
+        ? createHash("sha256")
+            .update(JSON.stringify([r.plan, r.version]))
+            .digest("hex")
+        : null;
+    return (
+      (a?.scope === approvalScope(r) || a?.scope === legacyScope) &&
+      a?.[kind] === 1
+    );
   }
   create(plan: Plan, classification: string) {
     validatePlan(plan);
+    plan = { ...plan, policy: normalizePolicy(plan.policy) };
     if (classification !== "progressive_rollout")
       throw Error("Unsupported analysis cannot release");
     return this.transaction(() => {
@@ -242,6 +291,7 @@ export class ControllerStore {
   }
   revise(id: string, plan: Plan) {
     validatePlan(plan);
+    plan = { ...plan, policy: normalizePolicy(plan.policy) };
     return this.transaction(() => {
       const r = this.get(id);
       if (r.stage >= 0)
@@ -303,46 +353,64 @@ export function evaluate(
   w: Window,
   now: number,
 ): "wait" | "healthy" | "product" | "technical" | "hold" {
+  const policy = normalizePolicy(r.plan.policy);
   const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
-  const rate = (n: number | null) =>
-    n === null || (Number.isFinite(n) && n >= 0 && n <= 100);
   if (
     !count(w.control.completed) ||
     !count(w.treatment.completed) ||
     !count(w.treatment.requests) ||
     !count(w.treatment.errors) ||
-    w.treatment.errors > w.treatment.requests ||
-    !rate(w.control.cartRate) ||
-    !rate(w.treatment.cartRate)
+    w.treatment.errors > w.treatment.requests
   )
     return "hold";
   if (
     w.releaseId !== r.id ||
-    w.stageId !== `${r.id}:${r.stage}` ||
+    w.stageId !== r.id + ":" + r.stage ||
     w.build !== r.build ||
     !w.eligible ||
-    !w.fresh
+    !w.fresh ||
+    w.from < r.windowEnd ||
+    w.to <= w.from ||
+    w.to > now
   )
     return "hold";
-  if (w.from < r.windowEnd || w.to <= w.from || w.to > now) return "hold";
-  const control =
-    r.plan.percentages[r.stage] === 100 ? r.baseline?.control : w.control;
-  if (!w.frozen || w.to - w.from < 30_000)
-    return now - r.started >= 120_000 ? "hold" : "wait";
+  const waiting = () =>
+    now - r.started >= policy.maxWaitSeconds * 1000
+      ? ("hold" as const)
+      : ("wait" as const);
+  if (!w.frozen || w.to - w.from < policy.observeSeconds * 1000)
+    return waiting();
   if (
-    w.treatment.requests >= 50 &&
-    (100 * w.treatment.errors) / w.treatment.requests > 5
+    w.treatment.requests >= policy.minTreatmentRequests &&
+    (100 * w.treatment.errors) / w.treatment.requests > policy.maxErrorPercent
   )
     return "technical";
+  const control =
+    r.plan.percentages[r.stage] === 100 ? r.baseline?.control : w.control;
+  if (!control) return "hold";
+  if (!validMetrics(control, policy) || !validMetrics(w.treatment, policy))
+    return "hold";
   if (
-    w.treatment.completed < 50 ||
-    !control ||
-    control.completed < 50 ||
-    control.cartRate === null ||
-    w.treatment.cartRate === null
+    w.treatment.requests < policy.minTreatmentRequests ||
+    w.treatment.completed < policy.minSessions ||
+    control.completed < policy.minSessions
   )
-    return now - r.started >= 120_000 ? "hold" : "wait";
-  return control.cartRate - w.treatment.cartRate >= 15 ? "product" : "healthy";
+    return waiting();
+  for (const [metric, enabled] of Object.entries(policy.metrics)) {
+    if (!enabled) continue;
+    const c = (control as any)[metric],
+      t = (w.treatment as any)[metric];
+    const loss =
+      metric === "bounceRate" || metric === "p95Latency" ? t - c : c - t;
+    if (
+      loss >=
+      (metric === "p95Latency"
+        ? policy.latencyIncreaseMs
+        : policy.productDropPoints)
+    )
+      return "product";
+  }
+  return "healthy";
 }
 export class Controller {
   busy = false;
@@ -539,7 +607,11 @@ export class Controller {
           this.hold(r, "External flag drift detected");
           return;
         }
-        if (now - r.windowEnd < 31_000) return;
+        if (
+          now - r.windowEnd <
+          normalizePolicy(r.plan.policy).observeSeconds * 1000 + 1000
+        )
+          return;
         const w = await this.adapter.window(r, r.windowEnd, now - 1000);
         const result = evaluate(r, w, now);
         this.store.audit(r.id, "evaluation", { window: w, result });
@@ -550,7 +622,10 @@ export class Controller {
         if (result === "wait") return;
         r.windowEnd = w.to;
         r.breaches = result === "product" ? r.breaches + 1 : 0;
-        if (result === "technical" || r.breaches >= 2) {
+        if (
+          result === "technical" ||
+          r.breaches >= normalizePolicy(r.plan.policy).consecutiveWindows
+        ) {
           await this.rollback(r, result + " breach");
           return;
         }
@@ -579,18 +654,26 @@ export class Controller {
           return;
         }
         r.build = d.commit;
-        r.baseline = await this.adapter.baseline(d.commit, now);
+        r.baseline = await this.adapter.baseline(
+          d.commit,
+          now,
+          normalizePolicy(r.plan.policy),
+        );
         if (
           !r.baseline.frozen ||
           !r.baseline.fresh ||
           !r.baseline.eligible ||
-          r.baseline.control.completed < 50 ||
-          r.baseline.control.cartRate === null ||
+          r.baseline.control.completed <
+            normalizePolicy(r.plan.policy).minSessions ||
+          !validMetrics(r.baseline.control, normalizePolicy(r.plan.policy)) ||
+          !Number.isSafeInteger(r.baseline.control.completed) ||
+          r.baseline.to - r.baseline.from <
+            normalizePolicy(r.plan.policy).observeSeconds * 1000 ||
           r.baseline.build !== d.commit
         ) {
           this.hold(
             r,
-            "Fresh frozen pre-release baseline requires >=50 completed control sessions",
+            `Fresh frozen baseline requires >=${normalizePolicy(r.plan.policy).minSessions} completed control sessions and all selected metrics`,
           );
           return;
         }
