@@ -249,6 +249,7 @@ test("scenario controls request actual ten requests per second and label enrichm
     assert.equal(request.stageAware,true);assert.equal(request.oversampleTreatment,true);
     assert.equal(request.mode,'flagsmith');assert.equal(request.scenario,'stage_drop');
     assert.equal(request.jitter,.15);assert.equal(request.batchSessions,24);
+    assert.equal(request.seed,'42');
     assert.match(ui.document.getElementById('simulation-controls')!.textContent!,/does not represent the rollout's visitor share/);
     assert.equal(ui.calls.some(c=>c.path==='/api/approve'),false);
   }finally{await ui.close();}
