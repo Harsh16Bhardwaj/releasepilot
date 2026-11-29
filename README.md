@@ -2,6 +2,17 @@
 
 A local release agent for Flagsmith, with **Bite**, a working food-ordering website, and **Traffic Lab**, a separate simulated-visitor service and comparison board. The controller and operator surface now have local implementation and safety tests. Real human-approved progression/rollback acceptance is still pending. See `docs/CONTROLLER-EVIDENCE.md` and `docs/IMPLEMENTATION-AGENT-STATUS.md`.
 
+## Operations console
+
+Run `npm.cmd run demo:up` to start the connected local services, then open
+http://127.0.0.1:3300/. Actual PRs become reviewable job cards with source evidence,
+editable exposure/duration/metric policies, scoped permissions, health/cohort
+charts, repair PRs, refinement notes, simulation controls and durable history.
+Intake defaults to every 10 seconds for one hour; approved monitoring survives
+intake pause/expiry. Supported missing flag/telemetry gaps can generate stacked
+repair PRs for human review. See [the operator guide](docs/OPERATIONS-CONSOLE.md)
+for the complete flow and the distinction between static checks and live proof.
+
 ## Separate demonstration repository
 
 Project/controller commits stay in this checkout. Run `npm.cmd run demo:prepare`
@@ -72,7 +83,7 @@ npm run gate -- --repo owner/repository
 
 On this Windows installation PowerShell resolves `npm` to a wrapper that strips forwarded option names. Use **`npm.cmd`** in the commands above (for example `npm.cmd run analyze -- --repo owner/repository --pr 123`) to preserve arguments. This is verified locally; no global shell configuration is changed.
 
-`npm.cmd run pilot -- --repo owner/repository` runs diagnostics, then starts the local operator service and 15-second watcher even before the first PR exists. Missing foundation proofs keep it in observer mode: polling, analysis, evidence and proposals remain available, while release permissions and additional exposure require the full live gate. No release receives permission automatically.
+`npm.cmd run pilot -- --repo owner/repository` runs diagnostics, then starts the local operator service and watcher even before the first PR exists. The default intake session polls every 10 seconds for one hour; configure it in Agent management. Missing foundation proofs keep it in observer mode: polling, analysis, evidence and proposals remain available, while release permissions and additional exposure require the full live gate. No release receives permission automatically.
 
 ## Controller setup and recovery
 
@@ -87,7 +98,7 @@ The controller database is `.runtime/controller.sqlite`; repo analysis databases
 
 Stop foreground services with Ctrl+C. After a crash, restart the same command with the same local configuration. Active releases enter Held. Review journalled intents, remote state and deployment in the operator page, then use **Review restart reconciliation**. Unresolved remote drift is refused; repair it explicitly without overwriting another actor. A successful review returns to Awaiting approval; the human must record fresh permissions before observation resumes. Never delete the database to erase incidents. Rollback failures remain open. Probe restoration remains the separate `flagsmith:probe --restore` / `flagsmith:verify-app -- --restore` workflow above.
 
-Known limits: the initial operator page exposes structured evidence and sample counts rather than a polished chart suite; browser visual QA, real approved healthy/failing releases, clean-install acceptance and broader repository/deployment support remain unverified. Only exact GitHub merge-commit builds are accepted; squash/rebase cases without matching merge SHA require manual review. Pilot implements the dedicated local demo adapter, not arbitrary production deployment automation.
+Known limits: browser visual QA, real approved healthy/failing controller releases, clean-install acceptance and broader repository/deployment support remain unverified. The repair worker reports static checks separately from full build/runtime acceptance. Only exact GitHub merge-commit builds are accepted; squash/rebase cases without matching merge SHA require manual review. Pilot implements the dedicated local Bite adapter, not arbitrary production deployment automation.
 
 Use a real public PR with <=40 changed text files and <=320KB UTF-8 context. Local Git Credential Manager authentication is reused automatically; a read-only token is optional. The analysis command reads metadata, diff and complete changed head files plus selected root documents, removing duplicate baseline documents when their changed head file is already included. Missing/binary patches and oversized bundles are rejected. Only analyze repositories you intend to inspect.
 

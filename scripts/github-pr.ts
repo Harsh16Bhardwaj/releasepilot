@@ -7,6 +7,7 @@ const { values } = parseArgs({
     head: { type: "string" },
     title: { type: "string" },
     body: { type: "string" },
+    draft: { type: "boolean", default: false },
   },
 });
 if (!values.repo || !values.head || !values.title || !values.body)
@@ -45,6 +46,7 @@ if (prs.length) {
       head: values.head,
       title: values.title,
       body: readFileSync(values.body, "utf8"),
+      draft: values.draft,
     }),
   });
   if (!r.ok) throw new Error(`GitHub create PR HTTP ${r.status}`);

@@ -1,5 +1,11 @@
 # Ready-to-record experiment — 28 November 2026
 
+29 November update: the full management console and connected launcher supersede
+the older plain operator surface. Run `npm.cmd run demo:up`, then follow
+[the operations guide](../docs/OPERATIONS-CONSOLE.md). A separate draft rehearsal
+PR now exercises automatic safeguard repair. The original recording branch's
+three staged files remain untouched; its commit/publish trigger below still works.
+
 ## Separation and current state
 
 - ReleasePilot service/source: `D:\ps5`, project branch `efficiency/release-controller`.

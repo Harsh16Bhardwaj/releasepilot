@@ -82,7 +82,10 @@ export function behaviour(
       cart ||
       sample(seed, index, "engage") <
         (version === "redesign" && scenario === "degraded" ? 0.18 : 0.75),
-    checkout: cart && sample(seed, index, "checkout") < 0.65,
+    checkout:
+      cart &&
+      sample(seed, index, "checkout") <
+        (version === "redesign" && scenario === "degraded" ? 0.25 : 0.65),
   };
 }
 export interface TrafficProgress {

@@ -1,4 +1,34 @@
-# Controller implementation status — 26 November 2026
+# ReleasePilot implementation status — 29 November 2026
+
+## Current handoff
+
+- Branch `efficiency/release-controller`; project and demo histories remain separate.
+- Management console on 3300: job cards, evidence, editable stage/duration/sample/
+  metric policy, charts, notes/refinement, audit, simulation controls and retries.
+- Intake defaults to 10 seconds for one hour. Approved monitoring and authorized
+  restoration continue after intake pause/expiry.
+- Restricted repair worker and exact hash-anchored edits are implemented. A real
+  Codex scan classified demo PR #1 revision `ed788dd` as needs_flag, then generated
+  stacked repair PR #2 restoring the server-version selector. Both remain unmerged.
+- Real console-controlled Flagsmith traffic: 80/80 completed, all original at 0%,
+  persisted cart/checkout/bounce/latency metrics; not release-scoped rollout proof.
+- Final verification: 75 tests, TypeScript, production build and diff checks passed.
+- Full source/build/runtime coverage of generated repair, browser QA, human merge,
+  clean deployment, explicit release permissions and live healthy/failing controller
+  acceptance remain pending. No permission was granted or flag mutated this phase.
+- Original recording branch still has its three staged uncommitted UI files.
+  A separate rehearsal worktree/branch and v2 verified Git bundle preserve the
+  demonstrated repair without overwriting that recording setup.
+
+Resume from `D:\ps5` using `npm.cmd run demo:up`; if services already run, the
+launcher verifies/reuses them. Review http://127.0.0.1:3300/ and
+https://github.com/Harsh16Bhardwaj/releasepilot-bite-demo/pull/2.
+Standalone agent command: `npm.cmd run pilot -- --repo Harsh16Bhardwaj/releasepilot-bite-demo`.
+Do not start duplicate workers or erase `.runtime` journals. See
+`docs/OPERATIONS-CONSOLE.md`, `docs/OPERATIONS-EVIDENCE.md`, and
+`docs/REPAIR-WORKER.md` for exact behavior, observed evidence and limitations.
+
+## Historical 26–28 November checkpoint (superseded above)
 
 28 November continuation: the isolated demo remote and local SDK/control
 configuration are prepared. Baseline main is published; the recording branch's

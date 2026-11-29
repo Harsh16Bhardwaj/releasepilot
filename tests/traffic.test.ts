@@ -45,6 +45,16 @@ test("traffic limits reject remote targets, bad rate and unsupported modes", () 
     assert.throws(() => validateOptions(input));
   assert.equal(validateOptions({}).mode, "comparison");
 });
+
+test("degraded treatment reduces checkout and engagement while preserving control decisions", () => {
+  const outcomes = (scenario: "healthy" | "degraded", version: string) =>
+    Array.from({ length: 1000 }, (_, i) => behaviour("demo-metrics", i, scenario, version));
+  const healthy = outcomes("healthy", "redesign");
+  const degraded = outcomes("degraded", "redesign");
+  assert.ok(healthy.filter(x => x.checkout).length > degraded.filter(x => x.checkout).length + 200);
+  assert.ok(healthy.filter(x => x.engage).length > degraded.filter(x => x.engage).length + 400);
+  assert.deepEqual(outcomes("healthy", "original"), outcomes("degraded", "original"));
+});
 test("metrics separate previews and runs, count sessions once, freeze mature windows and retain freshness", () => {
   const dir = mkdtempSync(join(tmpdir(), "metrics-"));
   const data = new BiteData(join(dir, "data.sqlite"));

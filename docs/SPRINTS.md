@@ -1,5 +1,12 @@
 # Sprint gates and implementation handoff
 
+29 November operations update: the local console now has job cards, readable
+evidence, configurable rollout/metric policy, timed intake, connected simulation
+controls, persisted notes/refinement and a restricted stacked-PR repair worker.
+See `docs/OPERATIONS-CONSOLE.md` and `docs/REPAIR-WORKER.md`. These supersede the
+earlier plain-dashboard/proposal-only implementation descriptions. Local checks
+do not replace the still-pending human-merged healthy/failing live release gate.
+
 26 November controller update: local durable controller, watcher, explicit approvals, deployment/metric gates, authenticated app attribution and recovery now exist on `efficiency/release-controller`. `docs/CONTROLLER-EVIDENCE.md` records 36 passing local tests plus build/typecheck. This supersedes the not-yet-implemented wording below only for local implementation. Sprint 4/5 live acceptance remains pending: no human-approved healthy/failing release, merged demo deployment or real controller recovery demonstrated. Earlier Cloud proof remains separate.
 
 26 November Cloud milestone: isolated Cloud Free provisioning, SDK/management targeting proof and restoration passed. Fresh Codex analysis of this repository's PR #1 passed schema/evidence validation; its classification was blocked/manual because infrastructure changes are not safely covered by the menu flag. The foundation gate checks the current remote PR head before passing. Real Bite assignment and active-session recovery also passed; browser screenshot QA remains unavailable. Sprint 4's approved autonomous controller is not yet implemented or passed. This supersedes the initial pending Cloud status below.

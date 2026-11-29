@@ -10,6 +10,8 @@
     "demo:prepare": "node scripts/prepare-bite-demo.mjs",
     "demo:configure": "tsx scripts/configure-recording.ts",
     "demo:publish": "tsx scripts/publish-demo.ts",
+    "demo:up": "tsx scripts/demo-up.ts",
+    "demo:repair-rehearsal": "tsx scripts/repair-rehearsal.ts",
     "traffic": "tsx src/traffic/cli.ts",
     "traffic:server": "tsx src/traffic/server.ts",
     "traffic:verify": "tsx scripts/verify-traffic.ts",
