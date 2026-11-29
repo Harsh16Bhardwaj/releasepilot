@@ -15,6 +15,10 @@ import { root, redact, type Config } from "./config.js";
 import { GitHub } from "./github.js";
 import { Store } from "./store.js";
 import { analyze } from "./analysis.js";
+import { LaunchOrchestrator } from './launch.js';
+import { LocalDemoDeploy } from './local-deploy.js';
+import { runTraffic, validateOptions } from './traffic/simulator.js';
+import { randomUUID } from 'node:crypto';
 import { proposeFromAnalysis,materializePendingProposal as materializeReadyProposal } from "./proposal.js";
 import { RepairWorker, REPAIR_PREFIX } from "./repair-worker.js";
 import {
@@ -439,6 +443,31 @@ export async function startPilot(
       ),
   };
   const controller = new Controller(store, adapter);
+  const deployer=new LocalDemoDeploy(repo,cfg);
+  const launches=new LaunchOrchestrator(store,{
+    preflight:async plan=>{
+      await withFoundation(analysisStore,cfg,github,{pr:plan.pr,head:plan.head},()=>{});
+      let flags=await app('/api/flags');
+      if(flags.percentage!==0){const previous=store.all().find(release=>release.plan.repo===repo&&release.plan.environment===environmentId&&release.state==='Completed'&&store.authorized(release,'rollback'));if(previous){await controller.rollback(previous,'Restore completed release before next approved launch');flags=await app('/api/flags');}}
+      if(flags.source!=='flagsmith'||flags.sdkRefreshFailed||flags.percentage!==0)throw Error('Launch needs verified original 0% exposure');
+    },
+    getPR:async plan=>{const pr=await github.get(`/repos/${repo}/pulls/${plan.pr}`);if(pr.head?.repo?.full_name!==repo||pr.base?.repo?.full_name!==repo||pr.base.ref!=='main')throw Error('Launch supports same-repository PRs into main only');return {head:pr.head.sha,merged:pr.merged===true,mergeSha:pr.merge_commit_sha};},
+    merge:async(plan,head)=>{const result=await deployer.api.request(`/repos/${repo}/pulls/${plan.pr}/merge`,'PUT',{sha:head,merge_method:'merge'});if(!result.merged)throw Error('GitHub refused the approved merge');},
+    build:async(plan,sha)=>{const result=await deployer.build(plan,sha);return{commit:result.commit,dirty:false,mode:'production',path:result.directory};},
+    deploy:async artifact=>await deployer.deploy({directory:artifact.path,commit:artifact.commit}) as any,
+    health:async()=>app('/api/health'),
+    baseline:async(release,health)=>{
+      if(!normalizePolicy(release.plan.policy).simulationOnly)throw Error('Automatic baseline generation is restricted to simulation-only demo policies');
+      const running=await traffic('/status');if(running.active){await traffic('/stop','POST',{});for(let i=0;i<20;i++){if(!(await traffic('/status')).active)break;await new Promise(resolve=>setTimeout(resolve,250));}if((await traffic('/status')).active)throw Error('Previous traffic run did not stop cleanly');}
+      await app('/api/internal/release-context','POST',null);
+      const batch=await runTraffic(validateOptions({baseUrl:bite.origin,mode:'flagsmith',scenario:'healthy',rate:10,rateUnit:'requests',stageAware:true,oversampleTreatment:true,batchSessions:24,sessions:24,durationSeconds:60,jitter:0,seed:'launch-'+release.id}),randomUUID(),new AbortController().signal,()=>{});
+      if(batch.failed||batch.completed<24)throw Error('Automatic original baseline requests did not all complete');
+      await new Promise(resolve=>setTimeout(resolve,1300));
+      const w=await adapter.baseline(health.commit,Date.now(),normalizePolicy(release.plan.policy));
+      return{build:w.build,frozen:w.frozen,fresh:w.fresh,simulatedOnly:w.simulatedOnly===true,controlCompleted:w.control.completed,availableMetrics:Object.keys(normalizePolicy(release.plan.policy).metrics).filter(metric=>typeof (w.control as any)[metric]==='number')};
+    },
+  });
+  launches.recover();
   async function sync() {
     if (syncing || stopped || !watcherActive(watcher)) return;
     syncing = true;
@@ -670,6 +699,7 @@ export async function startPilot(
             (job.state === "failed" ? detail.error : null) ||
             null,
           releaseId: release?.id || null,
+          launch: release ? launches.list().find(job=>job.releaseId===release.id)||null : null,
           policyDraft: jobPolicyDraft(store,job.key),
           release: release || null,
           notes: feedback.filter(
@@ -685,6 +715,7 @@ export async function startPilot(
       });
     return {
       repo,
+      launches:launches.list(),
       demoPreset,
       proposalPreset,
       policyDefaults,
@@ -961,14 +992,16 @@ export async function startPilot(
       const r = store.get(body.id);
       if (r.plan.repo !== repo || r.plan.environment !== environmentId)
         throw Error("Release outside service scope");
-      if (path === "/api/approve") {
+      if (path === "/api/launch" || path === "/api/approve") {
+        if(!['healthy','stage_drop'].includes(body.scenario||'healthy'))throw Error('Choose a supported simulation scenario');
         await withFoundation(
           analysisStore,
           cfg,
           github,
           { pr: r.plan.pr, head: r.plan.head },
-          () => store.approve(r.id, body.scope, body.progress, body.rollback),
+          () => {const previous=launches.list().find(job=>job.releaseId===r.id);return previous?.state==='failed'?launches.retry(previous.id,body.scope):launches.approveAndLaunch(r.id,body.scope);},
         );
+        store.db.prepare('INSERT OR REPLACE INTO cursors VALUES(?,?)').run('launch-simulation:'+r.id,JSON.stringify({scenario:body.scenario||'healthy',started:false}));
       } else if (path === "/api/plan") {
         const revised = store.revise(r.id, {
           ...r.plan,
@@ -1037,6 +1070,8 @@ export async function startPilot(
           nextController = Date.now() + 1000;
           if(Date.now()>=nextReadiness){nextReadiness=Date.now()+10_000;void refreshReadiness();}
           for (const r of store.all().filter((r) => r.plan.repo === repo)) {
+            const launch=launches.list().find(job=>job.releaseId===r.id);
+            if(launch&&launch.state!=='monitoring'&&launch.state!=='completed')continue;
             if (r.state === "Waiting for deployment") {
               if(Date.now()-(deploymentChecks.get(r.id)||0)<10_000)continue;deploymentChecks.set(r.id,Date.now());
               try {
@@ -1053,9 +1088,15 @@ export async function startPilot(
               }
             }
             await controller.tick(r.id);
+            const current=store.get(r.id),settingRow=store.db.prepare('SELECT body FROM cursors WHERE key=?').get('launch-simulation:'+r.id) as {body:string}|undefined;
+            if(settingRow){const settings=JSON.parse(settingRow.body);
+              if(current.state==='Observing'&&!settings.started){await traffic('/start','POST',{baseUrl:bite.origin,mode:'flagsmith',scenario:settings.scenario,rate:10,rateUnit:'requests',stageAware:true,oversampleTreatment:true,batchSessions:24,sessions:20000,durationSeconds:600,jitter:0,seed:'42'});settings.started=true;store.db.prepare('UPDATE cursors SET body=? WHERE key=?').run(JSON.stringify(settings),'launch-simulation:'+r.id);store.audit(r.id,'launch_traffic_started',{scenario:settings.scenario,requestsPerSecond:10});}
+              if(settings.started&&['Completed','Rolled back','Rollback failed','Held'].includes(current.state))await traffic('/stop','POST',{});
+            }
           }
         }
         void analyzeNext();
+        if(!launches.busy){const launch=launches.list().find(job=>!['completed','failed'].includes(job.state));if(launch)void launches.tick(launch.id).catch(error=>store.audit(launch.releaseId,'launch_error',{error:redact(String(error))}));}
         materializePendingProposal();
         void drainFeedback();
         if (!repairing) {

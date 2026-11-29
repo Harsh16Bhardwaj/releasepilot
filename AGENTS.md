@@ -15,3 +15,11 @@ restrictions for that dedicated repair worker. It does not authorize automatic P
 merge or release approval. Restrict writes to the configured supported demo scope,
 anchor to exact source revisions, keep credentials outside model context and do
 not execute arbitrary PR-supplied scripts. Checks must state what actually ran.
+
+Owner update on29 November: for the dedicated local Bite demo repository only,
+one explicit 'Approve and launch' action now authorizes the displayed exact PR
+revision and policy to merge, build/deploy locally, collect baseline, progress and
+restore automatically on metric breach. This replaces the earlier no-auto-merge
+and separate progression/rollback prompts within that bounded workflow. No action
+is authorized merely by scanning a PR. Never merge a changed/unreviewed SHA,
+run PR-provided install/build hooks, target production or bypass missing evidence.

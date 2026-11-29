@@ -1,5 +1,12 @@
 # Two controlled rollout cases
 
+Updated flow: use **Approve and launch** on each card. The single action merges
+the approved SHA, builds/restarts the local app, collects the original baseline,
+starts the chosen simulation and authorizes progression plus automatic restoration.
+Choose Healthy for the first case or Drop after8% for the second. There are no
+separate manual merge/deploy/permission steps. The older procedure below remains
+as technical recovery detail; this update is the normal recording flow.
+
 Preparation checkpoint: both latest real PR revisions were scanned by Codex and
 classified progressive_rollout. The live console shows **Healthy rollout** (PR3,
 Awaiting approval) and **Retention drop at20%** (PR4, independently editable queued

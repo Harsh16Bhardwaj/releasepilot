@@ -4,6 +4,15 @@ A local release agent for Flagsmith, with **Bite**, a working food-ordering webs
 
 ## Operations console
 
+Latest demo flow: one **Approve and launch** action authorizes the exact displayed
+revision and policy to merge, build/restart Bite locally, collect baseline traffic,
+progress and restore automatically on a metric breach. Select Healthy or Stage drop
+on the card before launching; stage traffic starts automatically. No separate merge,
+deploy or rollback checkbox is needed. This is restricted to the dedicated demo
+repository and simulation-only policy; missing evidence/deployment failures pause.
+See [launch contract](docs/LAUNCH-CONTRACT.md). Older manual-merge/separate-permission
+instructions below describe the previous workflow and are superseded here.
+
 Run `npm.cmd run demo:up` to start the connected local services, then open
 http://127.0.0.1:3300/. Actual PRs become reviewable job cards with source evidence,
 editable exposure/duration/metric policies, scoped permissions, health/cohort

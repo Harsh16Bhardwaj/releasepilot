@@ -1,5 +1,13 @@
 # Sprint gates and implementation handoff
 
+29 November launch update: one explicit **Approve and launch** now authorizes the
+exact demo PR revision and policy to merge, build/deploy locally, collect a baseline,
+start simulation, progress and restore on a breach. This supersedes separate
+merge/deployment/rollback prompts for the dedicated demo repository. See
+`docs/LAUNCH-CONTRACT.md`. Local suite: 97/97 passed with test concurrency 2;
+trusted build of real demo PR #3 passed without merging or deploying it. The live
+one-click healthy/failing acceptance remains pending the operator's launch.
+
 29 November operations update: the local console now has job cards, readable
 evidence, configurable rollout/metric policy, timed intake, connected simulation
 controls, persisted notes/refinement and a restricted stacked-PR repair worker.

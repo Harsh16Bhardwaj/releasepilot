@@ -107,16 +107,14 @@ test("policy drafts survive refresh and save complete numeric guardrails using s
   } finally { await ui.close(); }
 });
 
-test("release permissions are never preselected and bind the displayed revision scope", async () => {
+test("one launch action binds merge deployment progression and recovery to the displayed scope", async () => {
   const ui = await open();
   try {
-    const progress = ui.document.querySelector<HTMLInputElement>('#approval-form [name="progress"]')!;
-    const rollback = ui.document.querySelector<HTMLInputElement>('#approval-form [name="rollback"]')!;
-    assert.equal(progress.checked, false); assert.equal(rollback.checked, false);
-    progress.checked = true;
+    assert.equal(ui.document.querySelector('#approval-form input[type="checkbox"]'),null);
+    assert.equal(ui.button('Approve and launch').disabled,false);
     ui.document.getElementById("approval-form")!.dispatchEvent(new ui.dom.window.Event("submit", { cancelable: true }));
-    await until(() => ui.calls.some((c) => c.path === "/api/approve"));
-    assert.deepEqual(ui.calls.find((c) => c.path === "/api/approve")!.body, { id: "release-1", scope: "scope-v1", progress: true, rollback: false });
+    await until(() => ui.calls.some((c) => c.path === "/api/launch"));
+    assert.deepEqual(ui.calls.find((c) => c.path === "/api/launch")!.body, { id: "release-1", scope: "scope-v1", scenario:'healthy' });
   } finally { await ui.close(); }
 });
 

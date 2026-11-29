@@ -1,5 +1,11 @@
 RECORDING START — EXACT WORKSPACES
 
+UPDATED LAUNCH FLOW: after the new card is scanned, edit the policy, select its
+Healthy or Drop after8% simulation and click Approve and launch ONCE. This now
+merges that exact PR revision, builds/deploys locally, collects baseline and runs
+the rollout with automatic rollback. No separate manual merge/deploy/dual checkboxes.
+Older separate-permission instructions later in this file are superseded here.
+
 Repository to watch:
 https://github.com/Harsh16Bhardwaj/releasepilot-bite-demo
 CLI repository parameter: Harsh16Bhardwaj/releasepilot-bite-demo
