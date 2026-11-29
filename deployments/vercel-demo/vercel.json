@@ -1,0 +1,8 @@
+{
+ "framework":null,
+ "buildCommand":null,
+ "installCommand":null,
+ "outputDirectory":"public",
+ "headers":[{"source":"/(.*)","headers":[{"key":"X-Content-Type-Options","value":"nosniff"}]}],
+ "rewrites":[{"source":"/api/incidents/:id/report","destination":"/api/incidents/:id/report.json"}]
+}
